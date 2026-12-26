@@ -26,7 +26,7 @@ def del_panel():
             ultima = a.read().decode("utf-8", "replace").splitlines()[-1]
         fila = next(csv.DictReader([cabecera, ultima]))
         return {"sin_juego": fila["limita"].startswith("Sin juego"),
-                **{k: float(v) for k, v in fila.items() if v and k not in ("hora", "limita")}}
+                **{k: float(v) for k, v in fila.items() if v and k not in ("hora", "limita", "ajustes", "version")}}
     except (OSError, ValueError, IndexError, StopIteration, AttributeError): return {}
 
 

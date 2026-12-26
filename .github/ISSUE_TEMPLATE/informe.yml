@@ -1,0 +1,40 @@
+name: Informe de rendimiento
+description: Envía el informe que crea Aikest, sin tu nombre ni tu IP, para ayudar a mejorarlo
+title: "[Informe] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por probar Aikest. Abre **Crear informe.bat**, revisa lo que muestra y pégalo aquí.
+
+        **Esta página es pública.** Se verá junto a tu usuario de GitHub. No escribas nombres, correos ni otros datos personales, tuyos o de otras personas.
+  - type: textarea
+    id: informe
+    attributes:
+      label: Informe
+      description: Pega aquí el texto con Ctrl+V.
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: fluidez
+    attributes:
+      label: ¿Cómo lo has notado?
+      options:
+        - Muy fluido
+        - Bien, con algún tirón
+        - Con muchos tirones
+        - No se podía jugar
+    validations:
+      required: true
+  - type: textarea
+    id: comentario
+    attributes:
+      label: ¿Algo que mejorar? (opcional)
+  - type: checkboxes
+    id: permiso
+    attributes:
+      label: Permiso
+      options:
+        - label: He leído el informe, tengo la edad necesaria para decidirlo por mi cuenta y acepto publicarlo para mejorar Aikest, como explica [PRIVACIDAD.md](https://github.com/AikoKeiko1/Opsti-VR/blob/main/PRIVACIDAD.md).
+          required: true

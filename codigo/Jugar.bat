@@ -31,16 +31,20 @@ echo   3. Si SteamVR se reinicia, espera a que vuelva.
 echo   4. Abre VRChat.
 echo.
 
-rem Panel de FPS (opcional): necesita uv
-call :buscaruv
-if defined UV goto panel
+rem Panel de FPS (opcional): necesita uv. Se pregunta una vez, tambien si uv ya estaba en el PC
 if exist "%~dp0telemetria\sin-panel" goto fin
-echo El panel de FPS de la muneca es opcional. Necesita uv, un programa gratuito
-echo de Astral que se descarga de su pagina oficial con winget.
-"%SystemRoot%\System32\choice.exe" /c SN /n /m "Quieres instalarlo ahora? (S/N) "
+call :buscaruv
+if exist "%~dp0telemetria\registros" if defined UV goto panel
+if exist "%~dp0telemetria\con-panel" if defined UV goto panel
+echo El panel de FPS de la muneca es opcional. Mientras se ve, guarda en tu PC
+echo un registro del rendimiento. No se envia a nadie.
+if not defined UV echo Necesita uv, un programa gratuito de Astral que se descarga con winget.
+"%SystemRoot%\System32\choice.exe" /c SN /n /m "Quieres el panel? (S/N) "
 if errorlevel 2 goto nopanel
-if errorlevel 1 goto instalar
-goto fin
+if not errorlevel 1 goto fin
+type nul > "%~dp0telemetria\con-panel"
+if defined UV goto panel
+goto instalar
 
 :instalar
 where winget >nul 2>nul || goto sinwinget

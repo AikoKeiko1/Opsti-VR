@@ -152,7 +152,7 @@ static bool poner_panel(bool si) {
 }
 
 // ---------- Imagen: monitor, puntero y barra de botones ----------
-enum Accion { Cambiar, Menos, Mas, Teclado, Fijar, MonitorExtra, SoloVR, Panel };
+enum Accion { Cambiar, Menos, Mas, Teclado, Fijar, Panel };
 struct Boton { Accion que; int indice; std::wstring texto; D2D1_RECT_F r; bool activo; };
 
 class Imagen {
@@ -163,9 +163,6 @@ public:
     int sobre = -1;
     std::wstring aviso;
     bool hay_panel = existe(telemetria(L"telemetria.py"));
-    bool hay_virtual = false;  // controlador del monitor virtual instalado
-    pantallas::Modo modo = pantallas::Normal;
-    std::wstring virtual_es;   // nombre de Windows del monitor virtual encendido
     bool rehacer = false;  // el monitor ha cambiado o ha dejado de dar imagen: hay que volver a abrirlo
 
     void abrir(const std::vector<Monitor>& lista, int cual, bool fijado) {
@@ -201,13 +198,7 @@ public:
         ctx2d->SetTarget(bmp.Get());
         ctx2d->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         ok(ctx2d->CreateSolidColorBrush(D2D1::ColorF(0xffffff), &pincel), "Color");
-        colocar((int)lista.size(), cual, fijado, indice_virtual(lista));
-    }
-
-    int indice_virtual(const std::vector<Monitor>& lista) const {
-        for (size_t i = 0; i < lista.size(); i++)
-            if (!virtual_es.empty() && lista[i].nombre == virtual_es) return (int)i;
-        return -1;
+        colocar((int)lista.size(), cual, fijado);
     }
 
     void crear_letra(float t) {
@@ -219,20 +210,16 @@ public:
         letra->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
     }
 
-    void colocar(int cuantos, int cual, bool fijado, int virt = -1) {
+    void colocar(int cuantos, int cual, bool fijado) {
         botones.clear();
         crear_letra(barra * .42f);
-        for (int i = 0, n = 0; i < cuantos && i < 5; i++)
-            botones.push_back({ Cambiar, i, i == virt ? L"Virtual" : cuantos > 1 ? L"Monitor " + std::to_wstring(++n) : L"Mi monitor", {}, i == cual });
+        for (int i = 0; i < cuantos && i < 5; i++)
+            botones.push_back({ Cambiar, i, cuantos > 1 ? L"Monitor " + std::to_wstring(i + 1) : L"Mi monitor", {}, i == cual });
         botones.push_back({ Menos, 0, L"\u2212", {}, false });
         botones.push_back({ Mas, 0, L"+", {}, false });
         botones.push_back({ Teclado, 0, L"Teclado", {}, false });
         botones.push_back({ Fijar, 0, fijado ? L"Quitar de la sala" : L"Fijar en la sala", {}, fijado });
         if (hay_panel) botones.push_back({ Panel, 0, panel_puesto() ? L"Quitar panel FPS" : L"Poner panel FPS", {}, false });
-        if (hay_virtual) {
-            botones.push_back({ MonitorExtra, 0, L"Monitor extra", {}, modo == pantallas::Extra });
-            botones.push_back({ SoloVR, 0, L"Solo en VR", {}, modo == pantallas::SoloVirtual });
-        }
         float hueco = barra * .2f, total = -hueco;
         std::vector<float> anchos;
         for (auto& b : botones) {
@@ -457,16 +444,9 @@ struct Raton {
     ~Raton() { soltar(); }
 };
 
-// Lo que has pedido. Solo se vuelve a poner si SteamVR se reinicia y regresa enseguida
-static pantallas::Modo pedido = pantallas::Normal;
-static Reloj::time_point cerrado{};
-static pantallas::Guardian& guardian() { static pantallas::Guardian g; return g; }
-
-// Al acabar la sesión, por lo que sea, vuelven los monitores de la mesa
-struct Devolver { ~Devolver() { if (pedido != pantallas::Normal) guardian().normal(); } };
+static pantallas::Automatico automatico;  // monitor virtual, si está instalado
 
 static void sesion() {
-    Devolver devolver;
     auto* o = vr::VROverlay();
     vr::VROverlayHandle_t panel, mini, sala;
     vrok(o->CreateDashboardOverlay("aikest.escritorio", "Aikest: mi escritorio", &panel, &mini), "Panel");
@@ -503,7 +483,6 @@ static void sesion() {
         auto otra = monitores(&fabrica);
         if (otra.empty()) { img.rehacer = true; return false; }
         lista = otra;
-        img.virtual_es = pantallas::nombre_virtual();
         cual = 0;
         for (size_t i = 0; i < lista.size(); i++)
             if (lista[i].zona.left == 0 && lista[i].zona.top == 0) cual = (int)i;
@@ -512,37 +491,7 @@ static void sesion() {
         preparar();
         return true;
     };
-    pantallas::Vigia vigia;
-    pantallas::Insistir insistir;
-    auto cambiar_modo = [&](pantallas::Modo nuevo, bool a_mano = true) {
-        bool bien = false;
-        img.aviso.clear();
-        if (nuevo != pantallas::Normal) {
-            if (!guardian().arrancar()) img.aviso = L"No se puede: otro programa usa Ctrl+Alt+Inicio, la tecla de emergencia";
-            else {
-                pedido = nuevo;  // antes de tocar nada, para que un fallo a medias también se deshaga
-                if (a_mano) guardian().permitir();
-                bien = pantallas::poner(nuevo) && !guardian().piden_normal();  // la tecla pudo pulsarse mientras tanto
-                if (!bien) img.aviso = L"Windows no ha podido cambiar los monitores";
-            }
-        }
-        if (!bien) {
-            pedido = pantallas::Normal;
-            if (!guardian().normal() && img.aviso.empty()) img.aviso = L"Recuperando los monitores de la mesa\u2026";
-        } else if (a_mano) vigia.empezar(pantallas::conectados(), Reloj::now());
-        img.modo = pedido;
-        Sleep(500);  // Windows recoloca las ventanas
-        vr::VREvent_t e;  // los clics hechos mientras tanto apuntaban a la barra anterior
-        for (auto h : { panel, sala })
-            while (o->PollNextOverlayEvent(h, &e, sizeof e)) {}
-        actualizar(pedido == pantallas::Normal ? L"" : pantallas::nombre_virtual());
-    };
-    img.hay_virtual = pantallas::instalado();
-    img.virtual_es = pantallas::nombre_virtual();
     preparar();
-    auto antes = pedido;
-    pedido = pantallas::Normal;
-    if (img.hay_virtual && antes != pantallas::Normal && Reloj::now() - cerrado < std::chrono::seconds(90)) cambiar_modo(antes);
     printf("Escritorio listo: abre el men\u00fa de SteamVR y elige el icono de Aikest.\n");
 
     bool pendiente = true;
@@ -558,10 +507,8 @@ static void sesion() {
         case Panel:
             if (!panel_abierto()) img.aviso = L"El panel no está abierto. Abre Jugar.bat para ver cómo tenerlo";
             else if (!poner_panel(!panel_puesto())) img.aviso = L"No se ha podido cambiar el panel";
-            img.colocar((int)lista.size(), cual, fijado, img.indice_virtual(lista));
+            img.colocar((int)lista.size(), cual, fijado);
             break;
-        case MonitorExtra: rat.soltar(); cambiar_modo(img.modo == pantallas::Extra ? pantallas::Normal : pantallas::Extra); break;
-        case SoloVR: rat.soltar(); cambiar_modo(img.modo == pantallas::SoloVirtual ? pantallas::Normal : pantallas::SoloVirtual); break;
         case Teclado:
             o->ShowKeyboardForOverlay(desde, vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine,
                                       vr::KeyboardFlag_Minimal, "Escribir en Windows", 256, "", 0);
@@ -578,7 +525,7 @@ static void sesion() {
                 o->SetOverlayTransformAbsolute(sala, vr::TrackingUniverseStanding, &t);
                 o->ShowOverlay(sala);
             } else o->HideOverlay(sala);
-            img.colocar((int)lista.size(), cual, fijado, img.indice_virtual(lista));
+            img.colocar((int)lista.size(), cual, fijado);
             break;
         }
         pendiente = true;
@@ -620,21 +567,14 @@ static void sesion() {
     Punto cursor{};
     bool se_veia = false;
     auto revision = Reloj::now();
+    int pausa = 150;  // con la pantalla bloqueada, cada intento espera más, para no gastar gráfica
     for (;;) {
         auto inicio = Reloj::now();
         bool toca = inicio - revision > std::chrono::seconds(2);
         if (toca) {
             revision = inicio;
             if (!steamvr_abierto()) return;  // cerrado sin avisar
-            if (pedido != pantallas::Normal) {
-                auto orden = guardian().piden_normal() || !guardian().arrancar() ? pantallas::Vigia::Volver
-                    : vigia.revisar(pedido, pantallas::conectados(), pantallas::cumple(pedido), Reloj::now());
-                if (orden != pantallas::Vigia::Nada) {
-                    rat.soltar();
-                    cambiar_modo(orden == pantallas::Vigia::Volver ? pantallas::Normal : pedido, false);
-                    pendiente = true;
-                }
-            } else if (img.hay_virtual && !guardian().vivo()) insistir.paso();  // Windows lo ha encendido solo, o quedó a medias
+            automatico.paso(true);
         }
         vr::VREvent_t e;
         while (vr::VRSystem()->PollNextEvent(&e, sizeof e))
@@ -658,12 +598,12 @@ static void sesion() {
         }
         if (img.rehacer || (toca && !fabrica->IsCurrent())) {  // resolución, giro o monitores distintos
             rat.soltar();
-            if (img.rehacer) Sleep(150);
-            img.hay_virtual = pantallas::instalado();
+            if (img.rehacer) { Sleep(pausa); pausa = std::min(pausa * 2, 1200); }
             if (!actualizar(img.m.nombre)) { Sleep(500); continue; }
             pendiente = true;
         }
         bool nueva = img.capturar(20);
+        if (img.capturando()) pausa = 150;
         POINT p{};
         GetCursorPos(&p);
         if (p.x != cursor.x || p.y != cursor.y) { cursor = { p.x, p.y }; pendiente = true; }
@@ -737,42 +677,44 @@ static int prueba(const wchar_t* ruta) {
     igual("inicio del escritorio", normaliza({ -1920, 0 }, -1920, 0, 5360, 1440), { 0, 0 });
     igual("final del escritorio", normaliza({ 3439, 1439 }, -1920, 0, 5360, 1440), { 65535, 65535 });
 
-    // Pantallas: se pregunta a Windows si aceptaría los cambios, sin aplicar ninguno
-    auto rutas = pantallas::leer(QDC_ONLY_ACTIVE_PATHS);
     auto comprobar = [&](const char* que, bool bien) { printf("%s %s\n", bien ? "bien" : "MAL ", que); fallos += !bien; };
-    comprobar("leer los monitores activos", !rutas.p.empty());
-    comprobar("Windows acepta la configuraci\u00f3n le\u00edda", pantallas::aplicar(pantallas::filtrar(rutas, [](auto&) { return true; }), SDC_VALIDATE));
-    comprobar("Windows puede recuperar la guardada", !SetDisplayConfig(0, nullptr, 0, nullptr, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT));
-    for (size_t i = 0; i < rutas.p.size(); i++) {
-        auto& t = rutas.p[i].targetInfo;
-        auto una = pantallas::filtrar(rutas, [&](auto& p) { return p.targetInfo.id == t.id && !memcmp(&p.targetInfo.adapterId, &t.adapterId, sizeof t.adapterId); });
-        comprobar("Windows acepta dejar un solo monitor", una.p.size() == 1 && pantallas::aplicar(una, SDC_VALIDATE));
-    }
     {
-        using V = pantallas::Vigia;
-        using namespace std::chrono_literals;
+        using namespace pantallas;
+        using A = Automatico;
+        A a;
+        auto pasos = [](A& a, int veces, int con, Estado e, bool vr = true) {  // cuántas órdenes da
+            int n = 0;
+            for (int i = 0; i < veces; i++) n += a.revisar(con, e, vr) != A::Nada;
+            return n;
+        };
+        comprobar("con monitores, no hace nada", !pasos(a, 100, 2, Mesa));
+        comprobar("un parpadeo no enciende el virtual", !pasos(a, 1, 0, Ninguna) && !pasos(a, 1, 1, Mesa) && !pasos(a, 1, 0, Ninguna));
+        comprobar("sin monitores, lo enciende", a.revisar(0, Ninguna, true) == A::Encender);
+        comprobar("y sigue encendido", !pasos(a, 100, 0, SoloElVirtual));
+        comprobar("espera a que el monitor sea estable", a.revisar(1, SoloElVirtual, true) == A::Nada && a.revisar(1, SoloElVirtual, true) == A::Volver);
+        { A b; pasos(b, 1, 0, Mezcla); comprobar("si Windows aún cuenta el monitor quitado, también lo enciende", b.revisar(0, Mezcla, true) == A::Encender); }
+        { A b; comprobar("fuera de VR no lo enciende", !pasos(b, 100, 0, Ninguna, false)); }
+        { A b; pasos(b, 100, 0, SoloElVirtual, false); comprobar("fuera de VR sí lo apaga", pasos(b, 2, 1, SoloElVirtual, false) == 1); }
+        { A b; comprobar("no toca pantallas de otros programas", !pasos(b, 100, 0, Ajena) && !pasos(b, 100, 1, Ajena)); }
+        { A b; comprobar("si Windows no contesta, espera", !pasos(b, 100, -1, Desconocido) && !pasos(b, 100, 1, Desconocido)); }
+        { A b; comprobar("si sobra el virtual, tres intentos", pasos(b, 200, 1, Mezcla) == 3); }
+        { A b; int n = pasos(b, 200, 1, SoloElVirtual); comprobar("sin imagen insiste, pero despacio", n >= 10 && n <= 20); }
+        {
+            A b;
+            int cambios = 0;
+            Estado e = Mesa;
+            for (int i = 0; i < 300; i++) {  // un monitor que aparece y desaparece cada 6 s durante unos 10 min
+                auto o = b.revisar(i / 3 % 2, e, true);
+                if (o != A::Nada) { cambios++; e = o == A::Encender ? SoloElVirtual : Mesa; }
+            }
+            comprobar("un monitor inestable no provoca cambios sin fin", cambios <= 4);
+        }
         auto t = Reloj::now();
-        const auto solo = pantallas::SoloVirtual;
-        V v;
-        v.empezar(2, t);
-        comprobar("apagar el primero: se corrige", v.revisar(solo, 1, false, t + 5s) == V::Repetir);
-        comprobar("apagar el segundo: sin cambios", v.revisar(solo, 0, true, t + 9s) == V::Nada);
-        comprobar("encender uno durante la espera: espera", v.revisar(solo, 1, true, t + 12s) == V::Nada);
-        comprobar("y al acabar la espera, vuelve", v.revisar(solo, 1, true, t + 17s) == V::Volver);
-        v.empezar(2, t);
-        comprobar("cambio hecho desde Windows: se respeta", v.revisar(solo, 2, false, t + 30s) == V::Volver);
-        comprobar("si Windows no contesta, no se hace nada", v.revisar(solo, -1, true, t + 31s) == V::Nada);
-        v.empezar(9, t);
-        int n = 0;
-        for (int i = 0; i < 8; i++) n += v.revisar(solo, 8 - i, false, t + std::chrono::seconds(20 + i)) == V::Repetir;
-        comprobar("no insiste sin fin", n == 4);
-        pantallas::Insistir r;
-        n = 0;
-        for (int i = 0; i < 10; i++) n += r.toca(pantallas::Mezcla);
-        comprobar("si solo sobra el virtual, tres intentos", n == 3 && r.rendido(pantallas::Mezcla));
-        for (int i = 0; i < 10; i++) n += r.toca(pantallas::SoloElVirtual) + r.toca(pantallas::Desconocido);
-        comprobar("a oscuras, insiste siempre", n == 23);
-        comprobar("con la mesa bien, no toca nada", !r.toca(pantallas::Mesa) && r.toca(pantallas::SoloElVirtual));
+        int c = 0;
+        for (int i = 0; i < 20; i++) c = conectados();
+        printf("     %d monitores encendidos, %.2f ms por revisi\u00f3n, virtual %s\n", c,
+               std::chrono::duration<double, std::milli>(Reloj::now() - t).count() / 20, instalado() ? "instalado" : "no instalado");
+        comprobar("ve los mismos monitores que Windows", c >= 1);
     }
     if (existe(telemetria(L"telemetria.py"))) {
         bool antes = panel_puesto();
@@ -780,8 +722,6 @@ static int prueba(const wchar_t* ruta) {
         comprobar("poner el panel", poner_panel(true) && panel_puesto() && poner_panel(true));
         poner_panel(antes);
     }
-    printf("monitor virtual: %s\n", pantallas::instalado() ? "instalado" : "no instalado");
-
     auto lista = monitores();
     for (size_t i = 0; i < lista.size(); i++) {
         Imagen img;
@@ -809,9 +749,8 @@ static int prueba(const wchar_t* ruta) {
             if (!dentro || img.boton_en((b.r.left + b.r.right) / 2, (b.r.top + b.r.bottom) / 2) != &b - img.botones.data()) { fallos++; printf("MAL  bot\u00f3n %ls\n", b.texto.c_str()); }
         }
         for (int cuantos : { 1, 3, 5 }) {
-            img.hay_virtual = cuantos > 1;
-            img.colocar(cuantos, 0, true, cuantos > 1 ? cuantos - 1 : -1);
-            if (img.botones.front().r.left < 0 || img.botones.back().r.right > img.W + 1 || (int)img.botones.size() != cuantos + 4 + 2 * img.hay_virtual + img.hay_panel) { fallos++; printf("MAL  barra con %d monitores\n", cuantos); }
+            img.colocar(cuantos, 0, true);
+            if (img.botones.front().r.left < 0 || img.botones.back().r.right > img.W + 1 || (int)img.botones.size() != cuantos + 4 + img.hay_panel) { fallos++; printf("MAL  barra con %d monitores\n", cuantos); }
         }
         img.perdido();
         bool pide = img.rehacer;
@@ -829,7 +768,6 @@ static int prueba(const wchar_t* ruta) {
         fallos += !(pide && d2 < 8);
         if (i + 1 == lista.size()) {
             Imagen f;
-            f.hay_virtual = true;
             f.abrir(lista, (int)i, true);
             f.relleno();
             f.sobre = (int)f.botones.size() - 2;
@@ -841,83 +779,30 @@ static int prueba(const wchar_t* ruta) {
     return fallos;
 }
 
-// Con el controlador instalado: recorre los modos de verdad. Cada paso deja los monitores en negro unos segundos
-static int ciclo(const std::wstring& fin_como) {
-    using namespace pantallas;
-    int fallos = 0;
-    auto ve = [&](const char* que, bool bien) { printf("%s %s\n", bien ? "bien" : "MAL ", que); fflush(stdout); fallos += !bien; };
-    auto imagen = [&] {  // el monitor virtual da imagen de verdad
-        auto lista = monitores();
-        auto nombre = nombre_virtual();
-        for (size_t i = 0; i < lista.size(); i++) {
-            if (lista[i].nombre != nombre) continue;
-            Imagen img;
-            img.abrir(lista, (int)i, false);
-            for (int k = 0; k < 20; k++)
-                if (img.capturar(100)) {
-                    img.dibujar({ -99999, 0 });
-                    auto v = img.leer();
-                    size_t vivos = 0;
-                    for (size_t j = 0; j < (size_t)(img.W * img.HM); j += 97) vivos += (v[j] & 0xffffff) != 0;
-                    printf("     virtual %dx%d en %ld,%ld, con contenido: %s\n", lista[i].ancho(), lista[i].alto(), lista[i].zona.left, lista[i].zona.top, vivos ? "s\u00ed" : "no");
-                    return vivos > 0;
-                }
-        }
-        return false;
-    };
-    struct Fin { ~Fin() { guardian().normal(); } } fin;
-    ve("controlador reconocido", instalado());
-    ve("limpieza inicial: solo la mesa", recuperar() && nombre_virtual().empty());
-    ve("guardi\u00e1n en marcha", guardian().arrancar());
-    if (fallos) return fallos;
-    guardian().permitir();
-    if (!fin_como.empty()) {
-        ve("solo en VR", poner(SoloVirtual));
-        for (int i = 0; fin_como == L"esperar" && i < 80; i++, Sleep(100))
-            if (estado() == Mesa) { printf("     me los han devuelto desde fuera\n"); return fallos; }
-        printf("     me cierro de golpe\n"); fflush(stdout);
-        TerminateProcess(GetCurrentProcess(), 99);
-    }
-    ve("monitor extra", poner(Extra) && estado() == Mezcla);
-    Sleep(1000);
-    ve("el extra da imagen", imagen());
-    ve("solo en VR", poner(SoloVirtual) && estado() == SoloElVirtual);
-    Sleep(1000);
-    ve("solo en VR da imagen", imagen());
-    ve("monitores de la mesa conectados", conectados() > 0);
-    ve("sigue igual", cumple(SoloVirtual));
-    ve("de solo en VR a extra", poner(Extra) && estado() == Mezcla);
-    ve("vuelta a lo normal", guardian().normal() && estado() == Mesa);
-    printf(fallos ? "FALLOS: %d\n" : "TODO CORRECTO\n", fallos);
-    return fallos;
-}
-
 int wmain(int n, wchar_t** a) {
     SetConsoleOutputCP(CP_UTF8);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try {
         if (n == 3 && !wcscmp(a[1], L"--prueba")) return prueba(a[2]);
-        if (n == 3 && !wcscmp(a[1], L"--guardian")) return pantallas::vigilar(wcstoul(a[2], nullptr, 10));
-        if (n >= 2 && !wcscmp(a[1], L"--ciclo")) return ciclo(n == 3 ? a[2] : L"");
-        if (n == 2 && !wcscmp(a[1], L"--recuperar")) return pantallas::recuperar_ya();
         CreateMutexW(nullptr, FALSE, L"aikest-escritorio-vr");
         if (GetLastError() == ERROR_ALREADY_EXISTS) { printf("El escritorio de Aikest ya est\u00e1 abierto.\n"); return 1; }
     } catch (const std::exception& e) { printf("%s\n", e.what()); return 1; }
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     printf("Escritorio de Aikest. Esperando a SteamVR\u2026\n");
     std::string aviso;
-    pantallas::Insistir insistir;
     for (;;) {
-        if (!guardian().vivo() && pantallas::instalado()) insistir.paso();  // por si la última vez acabó mal
+        automatico.paso(steamvr_abierto());
         if (conectar()) {
-            try { sesion(); aviso.clear(); cerrado = Reloj::now(); printf("SteamVR se ha cerrado. Esperando a que vuelva\u2026\n"); }
+            try { sesion(); aviso.clear(); printf("SteamVR se ha cerrado. Esperando a que vuelva\u2026\n"); }
             catch (const std::exception& e) {
-                pedido = pantallas::Normal;  // tras un fallo no se repite solo
                 if (aviso != e.what()) printf("%s\n", (aviso = e.what()).c_str());
             }
             vr::VR_Shutdown();
-            for (int i = 0; aviso.empty() && steamvr_abierto() && i < 60; i++) Sleep(500);  // que termine de cerrarse
+            for (int i = 0; aviso.empty() && steamvr_abierto() && i < 60; i++) {  // que termine de cerrarse
+                Sleep(500);
+                if (i % 4 == 3) automatico.paso(false);
+            }
         }
         Sleep(3000);
     }

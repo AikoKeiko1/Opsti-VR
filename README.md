@@ -6,7 +6,7 @@ Juega a **VRChat y otros juegos de SteamVR** de tu PC en un visor **Meta Quest**
 
 Incluye tu escritorio dentro de VR, perfiles para VRChat y un panel de rendimiento.
 
-**Versión 0.2.1.** [Qué cambia](#novedades) · [Cómo actualizar](#actualizar)
+**Versión 0.2.2.** [Qué cambia](#novedades) · [Cómo actualizar](#actualizar)
 
 Es una versión modificada de [ALVR 20.14.1](https://github.com/alvr-org/ALVR). No tiene relación con los autores de ALVR, con Meta, con Valve ni con VRChat.
 
@@ -27,7 +27,7 @@ Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen fa
 
 ## Qué necesitas
 
-- Windows 10 u 11 de 64 bits y una tarjeta gráfica dedicada.
+- Windows 10 u 11 de 64 bits y una tarjeta gráfica dedicada **AMD o NVIDIA**. Con gráficas **Intel** no funciona, porque falta su codificador de vídeo. NVIDIA todavía no se ha probado.
 - [Steam](https://store.steampowered.com/about/) con [SteamVR](https://store.steampowered.com/app/250820/SteamVR/) instalado y abierto al menos una vez.
 - Un Meta Quest. Debería servir desde el Quest 2, pero solo se ha probado el 3S.
 - El PC conectado **por cable** al router y el visor en Wi-Fi de **5 o 6 GHz**, los dos en la misma red.
@@ -95,7 +95,7 @@ Cierra antes Virtual Desktop Streamer, si lo usas. No cierres la ventana de Aike
 
 ## Perfiles
 
-Están en **Ajustes > Rápidos**. Cambiarlos reinicia SteamVR.
+Están en **Ajustes > Rápidos**. Lo mejor es elegir el perfil **antes de conectar el visor**. Si lo cambias mientras juegas, se guarda, pero el visor sigue con los ajustes anteriores. Aikest te avisa y puedes pulsar **Reiniciar SteamVR y aplicar**; eso cierra la partida.
 
 | Perfil | Cuándo |
 |---|---|
@@ -124,13 +124,25 @@ Con SteamVR en marcha, abre su menú y pulsa el icono del diablito.
 
 Muestra en la muñeca izquierda los FPS, la latencia, el uso y las temperaturas.
 
-La primera vez, **Jugar.bat** pregunta si quieres instalarlo. Pulsa **S** y él se encarga: instala [uv](https://docs.astral.sh/uv/), un programa gratuito que necesita el panel, y lo abre. Si pulsas **N**, Aikest funciona igual y no vuelve a preguntar.
+La primera vez, **Jugar.bat** pregunta si lo quieres. Pulsa **S** y él se encarga: instala [uv](https://docs.astral.sh/uv/), un programa gratuito que necesita el panel, y lo abre. Si pulsas **N**, Aikest funciona igual y no vuelve a preguntar.
+
+Mientras el panel se ve, guarda en tu PC un registro del rendimiento. Si lo quitas desde VR, deja de guardarlo.
 
 Si cambias de idea, borra el archivo `telemetria\sin-panel` y abre **Jugar.bat** otra vez.
 
-El uso, la memoria y las temperaturas de la gráfica solo salen en tarjetas **AMD**. Con NVIDIA o Intel, el resto del panel funciona, pero esos datos quedan vacíos.
+El uso, la memoria y las temperaturas de la gráfica solo salen en tarjetas **AMD**. Con NVIDIA, esos datos quedan vacíos.
 
 ---
+
+## Ayudar a mejorar Aikest (opcional)
+
+Aikest **no envía datos de uso por su cuenta**. Si quieres ayudar:
+
+1. Juega con el panel de rendimiento abierto.
+2. Abre **Crear informe.bat**. Te enseña todo lo que contiene el informe: modelo de PC y visor, ajustes y rendimiento.
+3. Si estás de acuerdo, deja que abra la página de GitHub, pega el informe con **Ctrl+V** y envíalo.
+
+El informe no lleva tu nombre ni tu IP, pero **la página es pública** y se ve junto a tu usuario de GitHub. Más información en [PRIVACIDAD.md](PRIVACIDAD.md).
 
 ## Si algo falla
 
@@ -162,6 +174,17 @@ El paso 4 hace falta porque Aikest conserva tus ajustes antiguos, y los perfiles
 La versión aparece en el título de la ventana de Aikest. Desde la 0.1 no hace falta reinstalar nada en el visor.
 
 ## Novedades
+
+**0.2.2**
+
+- El panel de la muñeca ya no parpadea.
+- Los FPS del visor son exactos. Antes salían más bajos y el panel podía decir por error que el visor perdía imágenes.
+- Los cambios de ajustes ya no se pierden si SteamVR está ocupado.
+- Aviso y botón para aplicar los ajustes que necesitan reiniciar SteamVR.
+- El panel y la ventana de Aikest gastan bastante menos procesador.
+- **Jugar.bat** siempre pregunta antes de activar el panel, y al quitarlo se deja de guardar el registro.
+- Informe voluntario para ayudar a mejorar Aikest.
+- Si aún tienes instalado el monitor virtual de la 0.1, se enciende solo cuando no hay ningún monitor encendido. Esta parte no se ha probado con todos los monitores.
 
 **0.2.1**
 

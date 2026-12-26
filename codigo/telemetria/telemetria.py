@@ -2,11 +2,11 @@
 # requires-python = ">=3.11"
 # dependencies = ["aiohttp", "pillow"]
 # ///
-"""Panel de telemetría para ALVR: se ve dentro de VR y guarda un registro por sesión.
+"""Panel de telemetría para ALVR: se ve dentro de VR y guarda un registro por sesión, salvo si se quita el panel.
 
 Solo lee los datos que publican ALVR y SteamVR. No toca VRChat.
 """
-import argparse, asyncio, csv, ctypes as c, json, statistics, sys, tempfile, time
+import argparse, asyncio, csv, ctypes as c, json, re, statistics, sys, tempfile, time
 from collections import deque
 from pathlib import Path
 
@@ -14,6 +14,7 @@ import aiohttp
 from PIL import Image, ImageDraw, ImageFont
 
 from equipo import Equipo
+from textura import Textura
 
 AQUI = Path(__file__).resolve().parent
 DLL = next((d for d in (AQUI.parent / b / "bin/win64/openvr_api.dll" for b in ("alvr", "ALVR/build/alvr_streamer_windows")) if d.exists()),
@@ -27,8 +28,8 @@ FONDO, TARJETA, RIEL = (13, 16, 24), (26, 31, 43), (52, 60, 78)
 CAMPOS = ["hora", "fps_juego", "fps_visor", "fps_pc", "hz", "latencia_ms", "codificar_ms", "red_ms", "decodificar_ms",
           "mbps", "perdidos_s", "cpu_ms", "gpu_ms", "bateria", "limita",
           "visor_medio", "juego_medio",  # medias de unos 10 s
-          "intervalo_ms", "muestras", "repetidas", "envio_ms", "espera_ms",  # datos en bruto para contrastar
-          "cpu_pct", "nucleo_pct", "ram_pct", "gpu_pct", "vram_pct", "ventilador_pct", "gpu_c", "hotspot_c", "vram_c"]
+          "intervalo_ms", "muestras", "repetidas", "envio_ms", "espera_ms", "mando",  # datos en bruto para contrastar
+          "cpu_pct", "nucleo_pct", "ram_pct", "gpu_pct", "vram_pct", "ventilador_pct", "gpu_c", "hotspot_c", "vram_c", "ajustes", "version"]
 
 
 # ---------- SteamVR (openvr_api.dll, interfaces de la versión que incluye ALVR) ----------
@@ -53,10 +54,11 @@ class Evento(c.Structure):
 
 class SteamVR:
     SALIR = 700
+    fallos_textura = 0  # tras tres, se usa el método lento por archivo
 
     def __init__(self, sitio, ancho):
         self.sitio, self.ancho, self.handle, self.puesto_en = sitio, ancho, c.c_uint64(), None
-        self.turno = 0
+        self.turno, self.textura = 0, None
         self.dll = c.WinDLL(str(DLL))
         self.dll.VR_InitInternal2.restype = c.c_ssize_t
         self.dll.VR_GetGenericInterface.restype = c.c_void_p
@@ -73,6 +75,7 @@ class SteamVR:
             self.compositor = self._tabla(b"FnTable:IVRCompositor_027")
             self.panel = self._tabla(b"FnTable:IVROverlay_025")
             u32, u64, f, p = c.c_uint32, c.c_uint64, c.c_float, c.c_void_p
+            self._tarjeta = self._fn(self.sistema, 7, None, p)
             self._mando = self._fn(self.sistema, 17, u32, c.c_int)
             self._prop = self._fn(self.sistema, 22, f, u32, c.c_int, p)
             self._evento = self._fn(self.sistema, 29, c.c_bool, p, u32)
@@ -82,6 +85,7 @@ class SteamVR:
             self._pegar = self._fn(self.panel, 32, c.c_int, u64, u32, p)
             self._mostrar = self._fn(self.panel, 41, c.c_int, u64)
             self._esconder = self._fn(self.panel, 42, c.c_int, u64)
+            self._textura = self._fn(self.panel, 57, c.c_int, u64, p)
             self._imagen = self._fn(self.panel, 60, c.c_int, u64, c.c_char_p)
             crear = self._fn(self.panel, 1, c.c_int, c.c_char_p, c.c_char_p, p)
             self._ok(crear(b"mivrchatlink.telemetria", b"Aikest: telemetria", c.byref(self.handle)))
@@ -154,8 +158,20 @@ class SteamVR:
         self.puesto_en = disp
 
     def pintar(self, img):
-        # Por archivo: SetOverlayRaw deja de funcionar tras unas 200 imágenes. Se alternan dos
-        # para no escribir sobre la que SteamVR pueda estar leyendo.
+        if SteamVR.fallos_textura < 3:
+            try:
+                if not self.textura:
+                    n = c.c_int32(-1)
+                    self._tarjeta(c.byref(n))
+                    self.textura = Textura(*img.size, n.value)
+                self._ok(self._textura(self.handle, c.byref(self.textura.escribir(img.tobytes()))))
+                SteamVR.fallos_textura = 0
+                return True
+            except (OSError, RuntimeError) as x:
+                SteamVR.fallos_textura += 1
+                raise RuntimeError(f"No se pudo pasar la imagen por la gráfica: {x}")
+        # Reserva. SetOverlayRaw deja de funcionar tras unas 200 imágenes; se alternan dos archivos
+        # para no escribir sobre el que SteamVR pueda estar leyendo.
         self.turno = 1 - self.turno
         ruta = Path(tempfile.gettempdir()) / f"mivrchatlink-panel{self.turno}.png"
         try:
@@ -175,9 +191,49 @@ class SteamVR:
 
     def cerrar(self):
         self.dll.VR_ShutdownInternal()
+        if self.textura:  # después: SteamVR ya no la usa
+            self.textura.cerrar()
+            self.textura = None
 
 
 # ---------- Interpretación ----------
+def ajustes():
+    """Resumen de los ajustes de vídeo, para comparar sesiones: resolución/ampliación/códec/calidad/centro nítido/Mb/s."""
+    try:
+        v = json.loads((DLL.parents[2] / "session.json").read_text(encoding="utf-8"))["session_settings"]["video"]
+        res, amp, bordes = v["transcoding_view_resolution"], v["upscaling"], v["foveated_encoding"]
+        modo = v["bitrate"]["mode"]
+        tope = modo["Adaptive"]["max_throughput_mbps"]
+        mbps = modo["ConstantMbps"] if modo["variant"] == "ConstantMbps" else tope["content"] if tope["enabled"] else "no"
+        return "/".join(str(x) for x in (
+            res["Scale"] if res["variant"] == "Scale" else "a medida", amp["content"]["upscale_factor"] if amp["enabled"] else "no",
+            v["preferred_codec"]["variant"], v["encoder_config"]["quality_preset"]["variant"],
+            bordes["content"]["center_size_x"] if bordes["enabled"] else "no", mbps))
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+
+
+def version():
+    """Versión de Aikest de la carpeta publicada."""
+    try:
+        v = re.search(r"\d+(\.\d+){1,3}", (AQUI.parent / "VERSION.txt").read_text(encoding="utf-8"))
+        return v[0] if v else None
+    except OSError:
+        return "desarrollo"
+
+
+VERSION = version()
+
+
+def reloj(texto):
+    """«14:05:09.250» en segundos, o None."""
+    try:
+        h, m, s = texto.split(":")
+        return int(h) * 3600 + int(m) * 60 + float(s)
+    except (AttributeError, ValueError):
+        return None
+
+
 def fps_real(d):
     """FPS del juego si SteamVR los da; si no, los del vídeo (que pueden incluir imágenes repetidas)."""
     if d.get("sin_juego"):
@@ -186,11 +242,10 @@ def fps_real(d):
 
 
 def medias(ultimos):
-    """FPS medios del visor y del juego. Cada lectura del visor mide un solo intervalo (un refresco perdido
-    ya marca la mitad), así que solo sirve la media de los intervalos, no una lectura suelta."""
+    """FPS medios del visor y del juego. Cada lectura cubre el mismo tiempo, así que basta la media normal."""
     if len(ultimos) < 20:
         return {}
-    return {k: len(ultimos) / sum(1 / x[i] for x in ultimos) for i, k in enumerate(("visor_medio", "juego_medio"))}
+    return {k: sum(x[i] for x in ultimos) / len(ultimos) for i, k in enumerate(("visor_medio", "juego_medio"))}
 
 
 def visor_pierde(d):
@@ -262,7 +317,7 @@ class Lienzo:
     """Dibuja en las medidas del diseño, sea cual sea la escala."""
 
     def __init__(self):
-        self.img = Image.new("RGBA", (W * E, H * E), (0, 0, 0, 0))
+        self.img = Image.new("RGB", (W * E, H * E), FONDO)
         self.g = ImageDraw.Draw(self.img)
 
     def caja(self, x0, y0, x1, y1, radio, col):
@@ -292,9 +347,18 @@ def aviso(v, regular, malo):
     return GRIS if v is None else BLANCO if v <= regular else AMARILLO if v <= malo else ROJO
 
 
+def silueta():
+    """Forma del panel, con las esquinas redondas y algo de transparencia. No cambia: se hace una vez."""
+    m = Image.new("L", (W * E, H * E), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, (W - 1) * E, (H - 1) * E), 30 * E, 246)
+    return m.reduce(2)
+
+
+SILUETA = silueta()
+
+
 def dibujar(d, historial):
     z = Lienzo()
-    z.caja(0, 0, W - 1, H - 1, 30, (*FONDO, 240))
     hz, fps = d.get("hz") or 90, fps_real(d)
     n = lambda k, f: "–" if d.get(k) is None else f.format(d[k])
 
@@ -322,7 +386,7 @@ def dibujar(d, historial):
     alto = lambda v: y1 - min(v / hz, 1.05) * (y1 - y0)
     if len(historial) > 1:
         pts = [(x1 - (len(historial) - 1 - i) * (x1 - x0) / 119, alto(v)) for i, v in enumerate(historial)]
-        z.g.polygon([(x * E, y * E) for x, y in [(pts[0][0], y1), *pts, (x1, y1)]], (28, 48, 80, 255))
+        z.g.polygon([(x * E, y * E) for x, y in [(pts[0][0], y1), *pts, (x1, y1)]], (28, 48, 80))
     for v in (hz, hz / 2):
         z.linea([(x0, alto(v)), (x1, alto(v))], RIEL, 1.5)
         z.texto(x1 + 10, alto(v) + 7, f"{v:.0f}", GRIS, "p")
@@ -372,7 +436,9 @@ def dibujar(d, historial):
             z.texto(cx, y + 69, n(k, formato) if (d.get(k) or 0) < 1000 else "+999", cv, "m", "ms")
             if cv in (AMARILLO, ROJO):
                 z.alerta(cx - F["p"].getlength(nombre) / E / 2 - 24, y + 30, cv)
-    return z.img.resize((W * E // 2, H * E // 2), Image.Resampling.BOX, reducing_gap=None)
+    img = z.img.reduce(2)
+    img.putalpha(SILUETA)  # al final: reducir con transparencia cuesta el doble
+    return img
 
 
 # ---------- Bucle principal ----------
@@ -440,9 +506,11 @@ async def escuchar(http, a):
     async with http.ws_connect(f"http://127.0.0.1:{a.puerto}/api/events", headers={"X-ALVR": "true"},
                                max_msg_size=0) as ws:
         print("Conectado a ALVR. Esperando datos del visor…")
-        d, historial, vr, aviso, ultimo = {}, deque(maxlen=120), None, "", 0.0
+        d, historial, vr, aviso, ultimo, puestos = {}, deque(maxlen=120), None, "", 0.0, None
+        cuadros, perdidos, sello = 0, None, None  # imágenes enseñadas por el visor y paquetes perdidos hasta la lectura anterior
         registro, ultimos = Registro(a.registros), deque(maxlen=20)
         equipo = await asyncio.to_thread(Equipo)
+        SteamVR.fallos_textura = 0  # SteamVR ha vuelto a empezar
 
         def pintar(img):
             """Actualiza el panel. Si SteamVR falla, lo suelta y se vuelve a crear en la siguiente lectura."""
@@ -460,6 +528,7 @@ async def escuchar(http, a):
                 return True
 
         try:
+            img = None
             while True:
                 try:
                     m = await ws.receive(timeout=1)
@@ -469,6 +538,9 @@ async def escuchar(http, a):
                     return
                 if vr and vr.salir_pedido():
                     return
+                if m and '"GraphStatistics"' in m.data:
+                    cuadros += 1  # llega uno por cada imagen que enseña el visor
+                    continue
                 if m is None or '"StatisticsSummary"' not in m.data:
                     # El visor se ha desconectado: que el panel no enseñe datos viejos como actuales
                     if d and time.monotonic() - ultimo > 4:
@@ -477,14 +549,26 @@ async def escuchar(http, a):
                         if not vr or pintar(lambda: dibujar({}, historial)):
                             d = {}  # si no se pudo pintar, se reintenta
                     continue
-                e = json.loads(m.data)["event_type"]
+                mensaje = json.loads(m.data)
+                e = mensaje["event_type"]
                 if e.get("id") != "StatisticsSummary":
                     continue
-                s, ultimo = e["data"], time.monotonic()
-                d = {"fps_visor": s["client_fps"], "fps_pc": s["server_fps"], "latencia_ms": s["total_latency_ms"],
+                s, ahora = e["data"], time.monotonic()
+                pasado, ultimo = ahora - ultimo, ahora
+                sello, antes = reloj(mensaje.get("timestamp")), sello
+                if pasado > 4:  # el visor acaba de conectarse: son los que va a usar
+                    puestos, cuadros, perdidos = ajustes(), 0, None
+                elif sello is not None and antes is not None:  # la hora de SteamVR: aquí pueden llegar varias de golpe
+                    pasado = (sello - antes) % 86400
+                pasado = max(pasado, .25)
+                total = s["packets_lost_total"]
+                nuevos = s["packets_lost_per_sec"] if perdidos is None else max(0, total - perdidos) / pasado
+                visor, cuadros, perdidos = cuadros / pasado or s["client_fps"], 0, total
+                d = {"fps_visor": visor, "fps_pc": s["server_fps"], "latencia_ms": s["total_latency_ms"],
                      "codificar_ms": s["encode_latency_ms"], "red_ms": s["network_latency_ms"],
                      "decodificar_ms": s["decode_latency_ms"], "mbps": s["video_mbits_per_sec"],
-                     "perdidos_s": s["packets_lost_per_sec"], "bateria": s["battery_hmd"], "hz": a.hz, **await asyncio.to_thread(equipo.leer)}
+                     "perdidos_s": nuevos, "bateria": s["battery_hmd"], "hz": a.hz, "ajustes": puestos, "version": VERSION,
+                     **await asyncio.to_thread(equipo.leer)}
                 if not a.sin_vr and vr is None:
                     try:
                         vr = SteamVR(a.sitio, a.ancho)
@@ -516,8 +600,10 @@ async def escuchar(http, a):
                     if a.foto:
                         img.save(a.foto)
                 if vr:
-                    pintar(lambda: img)
-                registro.anotar(d)
+                    pintar(lambda: img or dibujar(d, historial))
+                    d["mando"] = vr.puesto_en if vr else None  # si cambia mucho, el panel salta de sitio
+                if not OCULTO.exists():  # sin panel tampoco se guardan datos
+                    registro.anotar(d)
                 print(f"\r{fps_real(d) or 0:>3.0f} FPS | {d['latencia_ms']:.0f} ms | {d['mbps']:.0f} Mb/s | "
                       f"CPU {d.get('cpu_pct') or 0:.0f} % | GPU {d.get('gpu_pct') or 0:.0f} % {d.get('gpu_c') or 0} °C | "
                       f"{que_limita(d)[0]:<45}", end="", flush=True)
