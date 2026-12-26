@@ -6,7 +6,7 @@ Juega a **VRChat y otros juegos de SteamVR** de tu PC en un visor **Meta Quest**
 
 Incluye tu escritorio dentro de VR, perfiles para VRChat y un panel de rendimiento.
 
-**Versión 0.2.** [Qué cambia](#novedades) · [Cómo actualizar](#actualizar)
+**Versión 0.2.1.** [Qué cambia](#novedades) · [Cómo actualizar](#actualizar)
 
 Es una versión modificada de [ALVR 20.14.1](https://github.com/alvr-org/ALVR). No tiene relación con los autores de ALVR, con Meta, con Valve ni con VRChat.
 
@@ -23,7 +23,7 @@ Es una versión modificada de [ALVR 20.14.1](https://github.com/alvr-org/ALVR). 
 | PC (Windows) | [Aikest-PC.zip](descargas/Aikest-PC.zip) |
 | Visor (Quest) | [Aikest-Quest.apk](descargas/Aikest-Quest.apk) |
 
-Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen falta **los dos**. La app del visor es la misma en la 0.1 y la 0.2.
+Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen falta **los dos**. La app del visor es la misma desde la 0.1.
 
 ## Qué necesitas
 
@@ -122,13 +122,11 @@ Con SteamVR en marcha, abre su menú y pulsa el icono del diablito.
 
 <img src="imagenes/panel.png" width="320" alt="Panel con FPS, latencia, uso y temperaturas">
 
-Muestra en la muñeca izquierda los FPS, la latencia, el uso y las temperaturas. Necesita [uv](https://docs.astral.sh/uv/):
+Muestra en la muñeca izquierda los FPS, la latencia, el uso y las temperaturas.
 
-```powershell
-winget install --id astral-sh.uv -e
-```
+La primera vez, **Jugar.bat** pregunta si quieres instalarlo. Pulsa **S** y él se encarga: instala [uv](https://docs.astral.sh/uv/), un programa gratuito que necesita el panel, y lo abre. Si pulsas **N**, Aikest funciona igual y no vuelve a preguntar.
 
-Después, cierra y vuelve a abrir **Jugar.bat**. La primera vez descarga lo que necesita.
+Si cambias de idea, borra el archivo `telemetria\sin-panel` y abre **Jugar.bat** otra vez.
 
 El uso, la memoria y las temperaturas de la gráfica solo salen en tarjetas **AMD**. Con NVIDIA o Intel, el resto del panel funciona, pero esos datos quedan vacíos.
 
@@ -140,7 +138,7 @@ El uso, la memoria y las temperaturas de la gráfica solo salen en tarjetas **AM
 |---|---|
 | El visor no aparece en Dispositivos | Comprueba que está en la misma red que el PC, sin red de invitados ni VPN. Repite las reglas de firewall en **Instalación**. |
 | No se conecta tras actualizar | Descarga otra vez los dos archivos de esta página e instálalos. |
-| No sale el panel de la muñeca | Necesita `uv`. **Jugar.bat** avisa si falta. |
+| No sale el panel de la muñeca | Abre **Jugar.bat** otra vez y pulsa **S**. Si ya no pregunta, borra `telemetria\sin-panel`. Si lo quitaste desde VR, pulsa **Poner panel FPS**. |
 | No se puede borrar o reemplazar la carpeta | Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**. |
 | El APK no se instala | Desinstala antes la app oficial de ALVR del visor. |
 | La imagen va a tirones | Usa el perfil **Salas llenas** o **Reescalado** y Wi-Fi de 5 o 6 GHz cerca del router. |
@@ -154,16 +152,20 @@ Para informar de un fallo, abre un **Issue** e indica la versión de Aikest, tu 
 
 Tus ajustes y tus visores se conservan.
 
-1. Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**.
+1. Cierra Aikest, SteamVR, la ventana de **Jugar.bat** y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**.
 2. Descarga el **Aikest-PC.zip** nuevo y extráelo en otra carpeta.
 3. Copia todo lo que hay dentro de la carpeta nueva encima de la antigua y acepta reemplazar los archivos.
 4. Abre **Jugar.bat**, entra en **Ajustes > Rápidos** y, en **Perfil para VRChat**, pulsa el perfil que quieras usar.
 
 El paso 4 hace falta porque Aikest conserva tus ajustes antiguos, y los perfiles han mejorado en la 0.2. Al pulsar uno, se guardan sus valores nuevos. Si habías cambiado a mano la resolución, los hercios o los bordes, vuelve a ponerlos después. **Si es tu primera instalación, no tienes que hacerlo.**
 
-La versión aparece en el título de la ventana de Aikest. De la 0.1 a la 0.2 no hace falta reinstalar nada en el visor.
+La versión aparece en el título de la ventana de Aikest. Desde la 0.1 no hace falta reinstalar nada en el visor.
 
 ## Novedades
+
+**0.2.1**
+
+- **Jugar.bat** pregunta si quieres el panel de la muñeca y lo instala.
 
 **0.2**
 

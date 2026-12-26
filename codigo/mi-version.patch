@@ -6329,7 +6329,7 @@ index 0000000..894124c
 +    .into()
 +}
 diff --git a/alvr/dashboard/src/main.rs b/alvr/dashboard/src/main.rs
-index 26bce19..9b64de0 100644
+index 26bce19..38d682e 100644
 --- a/alvr/dashboard/src/main.rs
 +++ b/alvr/dashboard/src/main.rs
 @@ -2,6 +2,7 @@
@@ -6345,7 +6345,7 @@ index 26bce19..9b64de0 100644
  }
  
 +/// Versión propia; la de ALVR decide la compatibilidad con el visor
-+pub const AIKEST_VERSION: &str = "0.2";
++pub const AIKEST_VERSION: &str = "0.2.1";
 +
  #[cfg(not(target_arch = "wasm32"))]
  fn main() {

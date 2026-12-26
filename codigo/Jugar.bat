@@ -21,9 +21,6 @@ goto virtualdesktop
 :alvr
 "%SystemRoot%\System32\tasklist.exe" /fi "imagename eq Aikest.exe" /fo csv /nh | "%SystemRoot%\System32\find.exe" /i "Aikest.exe" >nul
 if errorlevel 1 (start "" "%APP%") else echo Aikest ya estaba abierto.
-set "PANEL="
-where uv >nul 2>nul && set "PANEL=1"
-if defined PANEL start "Telemetria Aikest" /min /d "%~dp0telemetria" Telemetria.bat
 if exist "%~dp0escritorio-vr\Aikest Escritorio.exe" start "Escritorio Aikest" /min "%~dp0escritorio-vr\Aikest Escritorio.exe"
 
 echo.
@@ -33,12 +30,61 @@ echo   2. En el Quest, abre Aikest.
 echo   3. Si SteamVR se reinicia, espera a que vuelva.
 echo   4. Abre VRChat.
 echo.
-if not defined PANEL (
-  echo El panel de FPS no se abrira porque falta uv. Es opcional. Para tenerlo:
-  echo   winget install --id astral-sh.uv -e
-  echo Despues, cierra esta ventana y abre Jugar.bat otra vez.
-  echo.
-)
+
+rem Panel de FPS (opcional): necesita uv
+call :buscaruv
+if defined UV goto panel
+if exist "%~dp0telemetria\sin-panel" goto fin
+echo El panel de FPS de la muneca es opcional. Necesita uv, un programa gratuito
+echo de Astral que se descarga de su pagina oficial con winget.
+"%SystemRoot%\System32\choice.exe" /c SN /n /m "Quieres instalarlo ahora? (S/N) "
+if errorlevel 2 goto nopanel
+if errorlevel 1 goto instalar
+goto fin
+
+:instalar
+where winget >nul 2>nul || goto sinwinget
+echo.
+echo Instalando uv. Si te pregunta por las condiciones, leelas y responde.
+call winget install --id astral-sh.uv -e
+call :buscaruv
+if defined UV goto panel
+echo.
+echo No se ha podido instalar uv. Aikest funciona igual, pero sin el panel.
+echo Abre Jugar.bat otra vez para volver a intentarlo.
+pause
+exit /b
+
+:sinwinget
+echo.
+echo Tu Windows no tiene winget. Puedes instalar uv desde su pagina:
+echo   https://docs.astral.sh/uv/getting-started/installation/
+echo Despues, abre Jugar.bat otra vez.
+pause
+exit /b
+
+:nopanel
+echo.
+echo De acuerdo, sin panel. No volvere a preguntar.
+echo Si cambias de idea, borra el archivo telemetria\sin-panel y abre Jugar.bat.
+type nul > "%~dp0telemetria\sin-panel"
+goto fin
+
+:panel
+start "Telemetria Aikest" /min /d "%~dp0telemetria" Telemetria.bat
+echo Panel de FPS abierto. La primera vez puede tardar un poco en salir.
+
+:fin
 echo Puedes cerrar esta ventana.
-if not defined PANEL pause >nul & exit /b
 timeout /t 20 >nul 2>nul
+exit /b
+
+:buscaruv
+rem Recien instalado, uv todavia no esta en el PATH de esta ventana
+set "UV="
+where uv >nul 2>nul && set "UV=1" && exit /b
+for /d %%d in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\astral-sh.uv_*") do if exist "%%~d\uv.exe" set "UV=%%~d"
+if exist "%LOCALAPPDATA%\Microsoft\WinGet\Links\uv.exe" set "UV=%LOCALAPPDATA%\Microsoft\WinGet\Links"
+if exist "%USERPROFILE%\.local\bin\uv.exe" set "UV=%USERPROFILE%\.local\bin"
+if defined UV set "PATH=%UV%;%PATH%"
+exit /b
