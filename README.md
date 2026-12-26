@@ -157,7 +157,9 @@ Tus ajustes y tus visores se conservan.
 1. Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**.
 2. Descarga el **Aikest-PC.zip** nuevo y extráelo en otra carpeta.
 3. Copia todo lo que hay dentro de la carpeta nueva encima de la antigua y acepta reemplazar los archivos.
-4. Abre **Jugar.bat** y, en **Ajustes > Rápidos**, pulsa tu perfil otra vez para recibir los valores nuevos.
+4. Abre **Jugar.bat**, entra en **Ajustes > Rápidos** y, en **Perfil para VRChat**, pulsa el perfil que quieras usar.
+
+El paso 4 hace falta porque Aikest conserva tus ajustes antiguos, y los perfiles han mejorado en la 0.2. Al pulsar uno, se guardan sus valores nuevos. Si habías cambiado a mano la resolución, los hercios o los bordes, vuelve a ponerlos después. **Si es tu primera instalación, no tienes que hacerlo.**
 
 La versión aparece en el título de la ventana de Aikest. De la 0.1 a la 0.2 no hace falta reinstalar nada en el visor.
 
