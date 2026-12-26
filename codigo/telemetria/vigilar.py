@@ -4,7 +4,7 @@
 # ///
 """Escribe una línea solo cuando pasa algo relevante en ALVR, SteamVR o VRChat."""
 import argparse, asyncio, csv, json, re, statistics, subprocess, sys, time
-from collections import deque
+from collections import Counter, deque
 import aiohttp
 from telemetria import AQUI, que_limita
 
@@ -81,15 +81,15 @@ async def alvr(http):
                         activo = True; di(f"Visor transmitiendo: {s['client_fps']} FPS, {s['total_latency_ms']:.0f} ms, batería {s['battery_hmd']}%")
                     panel = del_panel() if A.puerto == 8082 else {}
                     if panel.get("sin_juego"): malos.clear(); continue  # menú, carga o pausa
-                    s["juego"] = panel.get("fps_juego", s["client_fps"]); filas.append(s)
+                    s["juego"] = panel.get("fps_juego", s["client_fps"]); s["visor"] = max(1, s["client_fps"]); filas.append(s)
                     d = {"fps_visor": s["client_fps"], "hz": hz, "red_ms": s["network_latency_ms"],
-                         "decodificar_ms": s["decode_latency_ms"], "perdidos_s": s["packets_lost_per_sec"],
-                         **{k: panel[k] for k in ("hz", "cpu_ms", "gpu_ms", "fps_juego") if k in panel}}
+                         "decodificar_ms": s["decode_latency_ms"], "perdidos_s": s["packets_lost_per_sec"], "codificar_ms": s["encode_latency_ms"],
+                         **{k: panel[k] for k in ("hz", "cpu_ms", "gpu_ms", "fps_juego", "visor_medio", "juego_medio") if k in panel}}
                     hz = d["hz"]
-                    malos.append(que_limita(d)[0] not in ("Todo bien", "Batería baja: carga el visor"))
-                    if len(malos) == 40 and sum(malos) >= 32:  # una lectura buena suelta no borra el problema
+                    motivo = que_limita(d)[0]; malos.append(None if motivo in ("Todo bien", "Batería baja: carga el visor") else motivo)
+                    if len(malos) == 40 and sum(map(bool, malos)) >= 32:  # una lectura buena suelta no borra el problema
                         u = filas[-40:]
-                        una_vez("malo", f"PROBLEMA durante 20 s: {que_limita(d)[0]} | {statistics.mean(x['juego'] for x in u):.0f} FPS del juego, "
+                        una_vez("malo", f"PROBLEMA durante 20 s: {Counter(filter(None, malos)).most_common(1)[0][0]} | {statistics.mean(x['juego'] for x in u):.0f} FPS del juego, "
                                 f"red {statistics.mean(x['network_latency_ms'] for x in u):.0f} ms, cortes {statistics.mean(x['packets_lost_per_sec'] for x in u):.0f}/s", 180)
                     if 0 < s["battery_hmd"] <= 15 and not s["hmd_plugged"]: una_vez("bat", f"Batería del visor al {s['battery_hmd']}%", 900)
                     if time.monotonic() - inicio > A.resumen:
@@ -101,7 +101,7 @@ async def alvr(http):
 def resumen(f):
     if len(f) >= 10:
         fps = sorted(round(x["juego"]) for x in f); med = lambda k: statistics.median(x[k] for x in f)
-        di(f"Resumen {len(f) / 2:.0f} s: {statistics.mean(fps):.0f} FPS (peor 5 %: {fps[len(fps)//20]}), {med('total_latency_ms'):.0f} ms, "
+        di(f"Resumen {len(f) / 2:.0f} s: {statistics.mean(fps):.0f} FPS (peor 5 %: {fps[len(fps)//20]}), visor {len(f) / sum(1 / x['visor'] for x in f):.0f}, {med('total_latency_ms'):.0f} ms, "
            f"red {med('network_latency_ms'):.0f} ms, {med('video_mbits_per_sec'):.0f} Mb/s, batería {f[-1]['battery_hmd']}%")
 
 

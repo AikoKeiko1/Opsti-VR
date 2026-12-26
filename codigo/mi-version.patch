@@ -4463,7 +4463,7 @@ zN~lup9hHvpEA0tLnYKP0g*V!MH*sx)-*unDE7o2UUaC&4{Wch>cKY@yte0mQ{vVlJ
 VP{g22K@<Q0002ovPDHLkV1k7II0OIy
 
 diff --git a/alvr/dashboard/src/dashboard/components/about.rs b/alvr/dashboard/src/dashboard/components/about.rs
-index 55dc1b0..666542d 100644
+index 55dc1b0..aeb8058 100644
 --- a/alvr/dashboard/src/dashboard/components/about.rs
 +++ b/alvr/dashboard/src/dashboard/components/about.rs
 @@ -1,22 +1,27 @@
@@ -4474,7 +4474,7 @@ index 55dc1b0..666542d 100644
  
  pub fn about_tab_ui(ui: &mut Ui) {
 -    ui.label(RichText::new(format!("ALVR streamer v{}", *ALVR_VERSION)).size(30.0));
-+    ui.label(RichText::new("Aikest").size(30.0));
++    ui.label(RichText::new(format!("Aikest {}", crate::AIKEST_VERSION)).size(30.0));
 +    ui.label(format!(
 +        "Versión personal para VRChat, basada en el proyecto libre ALVR {}.",
 +        *ALVR_VERSION
@@ -4482,13 +4482,14 @@ index 55dc1b0..666542d 100644
      ui.add_space(10.0);
 -    ui.hyperlink_to("Visit us on GitHub", "https://github.com/alvr-org/ALVR");
 -    ui.hyperlink_to("Join us on Discord", "https://discord.gg/ALVR");
-+    ui.hyperlink_to(t("Visit us on GitHub"), "https://github.com/alvr-org/ALVR");
-+    ui.hyperlink_to(t("Join us on Discord"), "https://discord.gg/ALVR");
      ui.hyperlink_to(
 -        "Latest release",
-+        t("Latest release"),
-         "https://github.com/alvr-org/ALVR/releases/latest",
+-        "https://github.com/alvr-org/ALVR/releases/latest",
++        "Descargas y ayuda de Aikest",
++        "https://github.com/AikoKeiko1/Opsti-VR",
      );
++    ui.hyperlink_to("Proyecto ALVR", "https://github.com/alvr-org/ALVR");
++    ui.hyperlink_to(t("Join us on Discord"), "https://discord.gg/ALVR");
      ui.hyperlink_to(
 -        "Donate to ALVR on Open Collective",
 +        t("Donate to ALVR on Open Collective"),
@@ -5106,10 +5107,10 @@ index c528965..dbea468 100644
                  request = get_request(&self.nesting_info, *set_mut);
              }
 diff --git a/alvr/dashboard/src/dashboard/components/settings_controls/presets/builtin_schema.rs b/alvr/dashboard/src/dashboard/components/settings_controls/presets/builtin_schema.rs
-index 250afb9..bebcaf7 100644
+index 250afb9..59815a6 100644
 --- a/alvr/dashboard/src/dashboard/components/settings_controls/presets/builtin_schema.rs
 +++ b/alvr/dashboard/src/dashboard/components/settings_controls/presets/builtin_schema.rs
-@@ -29,59 +29,144 @@ fn bool_modifier(target_path: &str, value: bool) -> PresetModifier {
+@@ -29,59 +29,163 @@ fn bool_modifier(target_path: &str, value: bool) -> PresetModifier {
      }
  }
  
@@ -5150,6 +5151,7 @@ index 250afb9..bebcaf7 100644
 +
 +pub fn vrchat_schema() -> PresetSchemaNode {
 +    const VIDEO: &str = "session_settings.video";
++    const LIMITER: &str = "session_settings.video.bitrate.mode.Adaptive.decoder_latency_limiter";
 +    PresetSchemaNode::HigherOrderChoice(HigherOrderChoiceSchema {
 +        name: "Perfil para VRChat".into(),
 +        strings: [(
@@ -5183,6 +5185,24 @@ index 250afb9..bebcaf7 100644
 +                    bool_modifier(&format!("{VIDEO}.foveated_encoding.enabled"), true),
 +                    bool_modifier(&format!("{VIDEO}.upscaling.enabled"), upscale.is_some()),
 +                ];
++                // La gráfica reparte su tiempo entre el juego y el vídeo: solo Calidad comprime mejor
++                let (amd, nvidia) = if name == "Calidad" {
++                    ("Balanced", "P3")
++                } else {
++                    ("Speed", "P1")
++                };
++                modifiers.extend([
++                    string_modifier(
++                        &format!("{VIDEO}.encoder_config.quality_preset.variant"),
++                        amd,
++                    ),
++                    string_modifier(
++                        &format!("{VIDEO}.encoder_config.nvenc.quality_preset.variant"),
++                        nvidia,
++                    ),
++                    bool_modifier(&format!("{LIMITER}.enabled"), true),
++                    num_modifier(&format!("{LIMITER}.content.max_decoder_latency_ms"), "20"),
++                ]);
 +                if let Some(factor) = upscale {
 +                    modifiers.push(num_modifier(
 +                        &format!("{VIDEO}.upscaling.content.upscale_factor"),
@@ -5289,7 +5309,25 @@ index 250afb9..bebcaf7 100644
          gui: ChoiceControlType::Dropdown,
      })
  }
-@@ -377,9 +462,9 @@ pub fn microphone_schema() -> PresetSchemaNode {
+@@ -104,7 +208,7 @@ pub fn framerate_schema() -> PresetSchemaNode {
+                 content: None,
+             })
+             .collect(),
+-        default_option_display_name: "72Hz".into(),
++        default_option_display_name: "90Hz".into(),
+         gui: ChoiceControlType::ButtonGroup,
+     })
+ }
+@@ -133,7 +237,7 @@ pub fn codec_preset_schema() -> PresetSchemaNode {
+                 content: None,
+             })
+             .collect(),
+-        default_option_display_name: "H264".into(),
++        default_option_display_name: "HEVC".into(),
+         gui: ChoiceControlType::ButtonGroup,
+     })
+ }
+@@ -377,9 +481,9 @@ pub fn microphone_schema() -> PresetSchemaNode {
  }
  
  pub fn hand_tracking_interaction_schema() -> PresetSchemaNode {
@@ -5302,7 +5340,7 @@ index 250afb9..bebcaf7 100644
  ";
  
      const PREFIX: &str = "session_settings.headset.controllers.content";
-@@ -483,3 +568,48 @@ pub fn eye_face_tracking_schema() -> PresetSchemaNode {
+@@ -483,3 +587,79 @@ pub fn eye_face_tracking_schema() -> PresetSchemaNode {
          gui: ChoiceControlType::ButtonGroup,
      })
  }
@@ -5348,6 +5386,37 @@ index 250afb9..bebcaf7 100644
 +            );
 +            assert_eq!(factor, profile.5);
 +            assert_eq!(video.preferred_fps, profile.2);
++        }
++    }
++
++    /// La flecha de restablecer aplica esta opción: debe ser la misma que trae el programa.
++    #[test]
++    fn reset_options_match_defaults() {
++        let default = serde_json::to_value(alvr_session::SessionConfig::default()).unwrap();
++        for schema in [
++            resolution_schema(),
++            framerate_schema(),
++            codec_preset_schema(),
++            encoder_preset_schema(),
++            foveation_preset_schema(),
++        ] {
++            let PresetSchemaNode::HigherOrderChoice(schema) = schema else {
++                unreachable!()
++            };
++            let option = schema
++                .options
++                .iter()
++                .find(|o| o.display_name == schema.default_option_display_name)
++                .expect(&schema.name);
++            for modifier in &option.modifiers {
++                let pointer = format!("/{}", modifier.target_path.replace('.', "/"));
++                let PresetModifierOperation::Assign(value) = &modifier.operation;
++                let current = default.pointer(&pointer).expect(&pointer);
++                match (current.as_f64(), value.as_f64()) {
++                    (Some(a), Some(b)) => assert!((a - b).abs() < 1e-4, "{pointer}: {a} {b}"),
++                    _ => assert_eq!(current, value, "{pointer}"),
++                }
++            }
 +        }
 +    }
 +}
@@ -5841,7 +5910,7 @@ index 1506cc1..5962381 100644
              ));
          });
 diff --git a/alvr/dashboard/src/dashboard/mod.rs b/alvr/dashboard/src/dashboard/mod.rs
-index 3e13f50..b3998d5 100644
+index 3e13f50..8dfae09 100644
 --- a/alvr/dashboard/src/dashboard/mod.rs
 +++ b/alvr/dashboard/src/dashboard/mod.rs
 @@ -1,3 +1,4 @@
@@ -6025,9 +6094,19 @@ index 3e13f50..b3998d5 100644
                          match self.selected_tab {
                              Tab::Devices => {
                                  requests.extend(self.connections_tab.ui(ui, connected_to_server));
+@@ -282,7 +328,8 @@ impl eframe::App for Dashboard {
+                                 for request in self.installation_tab.ui(ui) {
+                                     match request {
+                                         components::InstallationTabRequest::OpenSetupWizard => {
+-                                            self.setup_wizard_open = true
++                                            self.setup_wizard = SetupWizard::new();
++                                            self.setup_wizard_open = true;
+                                         }
+                                         components::InstallationTabRequest::ServerRequest(
+                                             request,
 diff --git a/alvr/dashboard/src/es.rs b/alvr/dashboard/src/es.rs
 new file mode 100644
-index 0000000..e241c75
+index 0000000..894124c
 --- /dev/null
 +++ b/alvr/dashboard/src/es.rs
 @@ -0,0 +1,218 @@
@@ -6167,7 +6246,7 @@ index 0000000..e241c75
 +        "System Default" => "El predeterminado de Windows",
 +        "Automatic" => "Automático",
 +        "ALVR bindings" => "Gestos de Aikest",
-+        "AV1 is only supported on newer gpus (AMD RX 7xxx+ , NVIDIA RTX 30xx+, Intel ARC)!" => "HEVC es lo recomendable para tu Radeon. AV1 necesita un Quest 3 o posterior.",
++        "AV1 is only supported on newer gpus (AMD RX 7xxx+ , NVIDIA RTX 30xx+, Intel ARC)!" => "HEVC es lo recomendable. AV1 necesita un Quest 3 o posterior.",
 +        "Selecting a quality too high may result in stuttering or still image!" => "Demasiada calidad puede causar tirones o congelar la imagen.",
 +        "Foveation affects pixelation on the edges of the screen and significantly reduces codec latency. \nIt is not recommended to fully disable it, as it may cause shutterring and high encode/decode latency!" => "Envía los bordes con menos detalle para reducir el retraso. No conviene quitarlo del todo.",
 +        "You can change the default audio device from the system taskbar tray (bottom right)" => "Puedes cambiar el dispositivo predeterminado en el icono de sonido de Windows.",
@@ -6250,7 +6329,7 @@ index 0000000..e241c75
 +    .into()
 +}
 diff --git a/alvr/dashboard/src/main.rs b/alvr/dashboard/src/main.rs
-index 26bce19..ac10f3b 100644
+index 26bce19..9b64de0 100644
 --- a/alvr/dashboard/src/main.rs
 +++ b/alvr/dashboard/src/main.rs
 @@ -2,6 +2,7 @@
@@ -6261,12 +6340,22 @@ index 26bce19..ac10f3b 100644
  
  #[cfg(not(target_arch = "wasm32"))]
  mod data_sources;
-@@ -72,11 +73,11 @@ fn main() {
+@@ -24,6 +25,9 @@ fn get_filesystem_layout() -> afs::Layout {
+     afs::filesystem_layout_from_dashboard_exe(&std::env::current_exe().unwrap()).unwrap()
+ }
+ 
++/// Versión propia; la de ALVR decide la compatibilidad con el visor
++pub const AIKEST_VERSION: &str = "0.2";
++
+ #[cfg(not(target_arch = "wasm32"))]
+ fn main() {
+     use alvr_common::ALVR_VERSION;
+@@ -72,11 +76,11 @@ fn main() {
      }
  
      eframe::run_native(
 -        &format!("ALVR Dashboard (streamer v{})", *ALVR_VERSION),
-+        &format!("Aikest (ALVR {})", *ALVR_VERSION),
++        &format!("Aikest {AIKEST_VERSION} (ALVR {})", *ALVR_VERSION),
          NativeOptions {
              viewport: ViewportBuilder::default()
                  .with_app_id("alvr.dashboard")
@@ -8474,52 +8563,84 @@ index 51eb8e4..060856e 100644
          installation_dir.join("alvr_streamer_linux/bin/alvr_dashboard")
      } else {
 diff --git a/alvr/server_core/src/bitrate.rs b/alvr/server_core/src/bitrate.rs
-index 2fcfde8..d150dcd 100644
+index 2fcfde8..07fb66b 100644
 --- a/alvr/server_core/src/bitrate.rs
 +++ b/alvr/server_core/src/bitrate.rs
-@@ -25,6 +25,7 @@ pub struct BitrateManager {
+@@ -9,6 +9,10 @@ use std::{
+ };
+ 
+ const UPDATE_INTERVAL: Duration = Duration::from_secs(1);
++// The gap between lowering and raising the bound avoids oscillating around the threshold
++const DECODER_RECOVERY_RATIO: f32 = 0.85;
++// Decoder latency also depends on the resolution: below this, a lower bitrate only hurts the image
++const MIN_DECODER_LIMIT_BPS: f32 = 50e6;
+ 
+ pub struct DynamicEncoderParams {
+     pub bitrate_bps: f32,
+@@ -24,7 +28,8 @@ pub struct BitrateManager {
+     packet_bytes_average: SlidingWindowAverage<f32>,
      network_latency_average: SlidingWindowAverage<Duration>,
      encoder_latency_average: SlidingWindowAverage<Duration>,
-     decoder_latency_overstep_count: usize,
-+    decoder_latency_ok_count: usize,
+-    decoder_latency_overstep_count: usize,
++    decoder_latency_sum: Duration,
++    decoder_latency_count: usize,
      last_frame_instant: Instant,
      last_update_instant: Instant,
      dynamic_decoder_max_bytes_per_frame: f32,
-@@ -51,6 +52,7 @@ impl BitrateManager {
+@@ -50,7 +55,8 @@ impl BitrateManager {
+                 Duration::from_millis(5),
                  max_history_size,
              ),
-             decoder_latency_overstep_count: 0,
-+            decoder_latency_ok_count: 0,
+-            decoder_latency_overstep_count: 0,
++            decoder_latency_sum: Duration::ZERO,
++            decoder_latency_count: 0,
              last_frame_instant: Instant::now(),
              last_update_instant: Instant::now(),
              dynamic_decoder_max_bytes_per_frame: f32::MAX,
-@@ -126,6 +128,7 @@ impl BitrateManager {
+@@ -125,10 +131,19 @@ impl BitrateManager {
+             ..
          } = &config
          {
-             if decoder_latency > Duration::from_millis(config.max_decoder_latency_ms) {
-+                self.decoder_latency_ok_count = 0;
-                 self.decoder_latency_overstep_count += 1;
- 
-                 if self.decoder_latency_overstep_count == config.latency_overstep_frames {
-@@ -141,6 +144,17 @@ impl BitrateManager {
-                 }
-             } else {
-                 self.decoder_latency_overstep_count = 0;
-+                self.decoder_latency_ok_count += 1;
+-            if decoder_latency > Duration::from_millis(config.max_decoder_latency_ms) {
+-                self.decoder_latency_overstep_count += 1;
+-
+-                if self.decoder_latency_overstep_count == config.latency_overstep_frames {
++            self.decoder_latency_sum += decoder_latency;
++            self.decoder_latency_count += 1;
 +
-+                // Raise the bound again, at the same pace, once the decoder keeps up
-+                if self.decoder_latency_ok_count >= config.latency_overstep_frames {
-+                    self.decoder_latency_ok_count = 0;
++            // Averaging a whole window: a single fast frame must not hide a slow decoder, nor a
++            // single hiccup trigger a reduction
++            if self.decoder_latency_count >= config.latency_overstep_frames {
++                let average_s =
++                    self.decoder_latency_sum.as_secs_f32() / self.decoder_latency_count as f32;
++                let max_s = config.max_decoder_latency_ms as f32 / 1000.0;
++                self.decoder_latency_sum = Duration::ZERO;
++                self.decoder_latency_count = 0;
++
++                if average_s > max_s {
+                     self.dynamic_decoder_max_bytes_per_frame = f32::min(
+                         self.packet_bytes_average.get_average(),
+                         self.dynamic_decoder_max_bytes_per_frame,
+@@ -136,11 +151,14 @@ impl BitrateManager {
+                         .latency_overstep_multiplier;
+ 
+                     self.update_needed = true;
+-
+-                    self.decoder_latency_overstep_count = 0;
++                } else if average_s < max_s * DECODER_RECOVERY_RATIO {
++                    // Raise the bound again, at the same pace, once the decoder keeps up
 +                    self.dynamic_decoder_max_bytes_per_frame = f32::min(
 +                        self.dynamic_decoder_max_bytes_per_frame
 +                            / config.latency_overstep_multiplier,
 +                        f32::MAX,
 +                    );
-+                }
+                 }
+-            } else {
+-                self.decoder_latency_overstep_count = 0;
              }
          }
      }
-@@ -191,10 +205,13 @@ impl BitrateManager {
+@@ -191,10 +209,19 @@ impl BitrateManager {
                  bitrate_directives.scaled_calculated_throughput_bps = Some(throughput_bps);
  
                  if decoder_latency_limiter.enabled() {
@@ -8527,6 +8648,12 @@ index 2fcfde8..d150dcd 100644
 -                        f32::min(throughput_bps, self.dynamic_decoder_max_bytes_per_frame);
 -                    bitrate_directives.decoder_latency_limiter_bps =
 -                        Some(self.dynamic_decoder_max_bytes_per_frame);
++                    // Clamp the stored bound: otherwise it would keep sinking and take as long to
++                    // recover
++                    self.dynamic_decoder_max_bytes_per_frame = f32::max(
++                        self.dynamic_decoder_max_bytes_per_frame,
++                        MIN_DECODER_LIMIT_BPS * frame_interval.as_secs_f32() / 8.0,
++                    );
 +                    let max_bps = f32::min(
 +                        self.dynamic_decoder_max_bytes_per_frame * 8.0
 +                            / frame_interval.as_secs_f32(),
@@ -8537,7 +8664,7 @@ index 2fcfde8..d150dcd 100644
                  }
  
                  if let Switch::Enabled(max_ms) = max_network_latency_ms {
-@@ -250,3 +267,45 @@ impl BitrateManager {
+@@ -250,3 +277,74 @@ impl BitrateManager {
          ))
      }
  }
@@ -8580,6 +8707,35 @@ index 2fcfde8..d150dcd 100644
 +        assert!((90.0..100.0).contains(&limited));
 +
 +        run(&mut manager, &config, 400, 10);
++        assert_eq!(mbps(&mut manager, &config), 100.0);
++    }
++
++    #[test]
++    fn decoder_limiter_uses_the_average_and_has_a_floor() {
++        let config = SessionConfig::default().to_settings().video.bitrate;
++
++        // Real case: about 22 ms with a fast frame now and then
++        let mut manager = BitrateManager::new(256, 90.0);
++        for _ in 0..40 {
++            run(&mut manager, &config, 17, 23);
++            run(&mut manager, &config, 1, 10);
++        }
++        assert!(mbps(&mut manager, &config) < 100.0);
++
++        // One long hiccup among good frames is not a slow decoder
++        let mut manager = BitrateManager::new(256, 90.0);
++        for _ in 0..10 {
++            run(&mut manager, &config, 89, 12);
++            run(&mut manager, &config, 1, 200);
++        }
++        assert_eq!(mbps(&mut manager, &config), 100.0);
++
++        // A decoder that never gets faster must not end in an unusable image
++        run(&mut manager, &config, 90 * 300, 40);
++        assert!((mbps(&mut manager, &config) - 50.0).abs() < 0.1);
++
++        // Nor stay there for as long as it was slow
++        run(&mut manager, &config, 90 * 100, 10);
 +        assert_eq!(mbps(&mut manager, &config), 100.0);
 +    }
 +}
@@ -8761,6 +8917,271 @@ index b67bfaf..0e46f1a 100644
  
                  alvr_events::send_event(EventType::StatisticsSummary(StatisticsSummary {
                      video_packets_total: self.video_packets_total,
+diff --git a/alvr/server_io/src/lib.rs b/alvr/server_io/src/lib.rs
+index 07c03ee..ad73b3b 100644
+--- a/alvr/server_io/src/lib.rs
++++ b/alvr/server_io/src/lib.rs
+@@ -18,14 +18,53 @@ use std::{
+     collections::{hash_map::Entry, HashMap},
+     fmt::{self, Debug},
+     fs,
++    io::ErrorKind,
+     ops::{Deref, DerefMut},
+     path::{Path, PathBuf},
++    thread,
++    time::Duration,
+ };
+ 
++const SESSION_ACCESS_RETRIES: usize = 20;
++const SESSION_ACCESS_RETRY_INTERVAL: Duration = Duration::from_millis(10);
++
++// The dashboard, the server and the driver read and write this file from different processes.
++// Writing in place leaves it empty for a moment, and whoever reads it then falls back to the
++// defaults: replace it in one step instead.
+ fn save_session(session: &SessionConfig, path: &Path) -> Result<()> {
+-    fs::write(path, json::to_string_pretty(session)?)?;
++    let content = json::to_string_pretty(session)?;
++
++    let temp_path = path.with_extension(format!("{}.tmp", std::process::id()));
++    fs::write(&temp_path, &content)?;
++
++    // On Windows the replacement fails while another process has the file open
++    for _ in 0..SESSION_ACCESS_RETRIES {
++        if fs::rename(&temp_path, path).is_ok() {
++            return Ok(());
++        }
++        thread::sleep(SESSION_ACCESS_RETRY_INTERVAL);
++    }
++
++    let result = fs::write(path, &content);
++    fs::remove_file(&temp_path).ok();
++
++    Ok(result?)
++}
++
++// Returns an empty string only if there is nothing to load
++fn read_session(path: &Path) -> Result<String> {
++    let mut result = Ok(String::new());
++    for _ in 0..SESSION_ACCESS_RETRIES {
++        match fs::read_to_string(path) {
++            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
++            Ok(content) if !content.is_empty() => return Ok(content),
++            // Being written by another process
++            other => result = other,
++        }
++        thread::sleep(SESSION_ACCESS_RETRY_INTERVAL);
++    }
+ 
+-    Ok(())
++    Ok(result?)
+ }
+ 
+ // SessionConfig wrapper that saves session.json on destruction.
+@@ -71,14 +110,20 @@ pub struct ServerSessionManager {
+ }
+ 
+ impl ServerSessionManager {
+-    pub fn new(session_path: Option<PathBuf>) -> Self {
+-        let session_config = if let Some(session_path) = &session_path {
++    pub fn new(mut session_path: Option<PathBuf>) -> Self {
++        let maybe_session = if let Some(session_path) = &session_path {
+             let config_dir = session_path.parent().unwrap();
+             fs::create_dir_all(config_dir).ok();
+             Self::load_session(session_path, config_dir)
+         } else {
+-            SessionConfig::default()
++            Ok(SessionConfig::default())
+         };
++        let session_config = maybe_session.unwrap_or_else(|e| {
++            error!("Cannot read session.json. Default settings are used and changes are not saved: {e}");
++            // Saving the defaults would erase the settings that could not be read
++            session_path = None;
++            SessionConfig::default()
++        });
+ 
+         Self {
+             session_config: session_config.clone(),
+@@ -87,11 +132,11 @@ impl ServerSessionManager {
+         }
+     }
+ 
+-    fn load_session(session_path: &Path, config_dir: &Path) -> SessionConfig {
+-        let session_string = fs::read_to_string(session_path).unwrap_or_default();
++    fn load_session(session_path: &Path, config_dir: &Path) -> Result<SessionConfig> {
++        let session_string = read_session(session_path)?;
+ 
+         if session_string.is_empty() {
+-            return SessionConfig::default();
++            return Ok(SessionConfig::default());
+         }
+ 
+         let session_json = json::from_str::<json::Value>(&session_string)
+@@ -108,10 +153,10 @@ impl ServerSessionManager {
+ 
+         if session_json.is_null() {
+             fs::write(config_dir.join("session_invalid.json"), &session_string).ok();
+-            return SessionConfig::default();
++            return Ok(SessionConfig::default());
+         }
+ 
+-        json::from_value(session_json.clone()).unwrap_or_else(|_| {
++        Ok(json::from_value(session_json.clone()).unwrap_or_else(|_| {
+             fs::write(config_dir.join("session_old.json"), &session_string).ok();
+             let mut session_desc = SessionConfig::default();
+             match session_desc.merge_from_json(&session_json) {
+@@ -131,7 +176,7 @@ impl ServerSessionManager {
+             save_session(&session_desc, session_path).ok();
+ 
+             session_desc
+-        })
++        }))
+     }
+ 
+     // prefer settings()
+@@ -310,3 +355,77 @@ impl Debug for ServerSessionManager {
+         write!(f, "{:?}", self.session_path)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::{AtomicBool, Ordering};
++
++    #[test]
++    fn unreadable_session_is_not_overwritten() {
++        let dir = std::env::temp_dir().join(format!("alvr_locked_test_{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("session.json");
++
++        // First run: there is no file
++        let mut manager = ServerSessionManager::new(Some(path.clone()));
++        manager.update_client_list(
++            "test.client".into(),
++            ClientListAction::AddIfMissing {
++                trusted: true,
++                manual_ips: vec![],
++            },
++        );
++        assert!(path.exists());
++
++        #[cfg(windows)]
++        {
++            use std::os::windows::fs::OpenOptionsExt;
++            let lock = fs::OpenOptions::new()
++                .read(true)
++                .share_mode(0)
++                .open(&path)
++                .unwrap();
++            let mut locked = ServerSessionManager::new(Some(path.clone()));
++            drop(lock);
++            drop(locked.session_mut());
++        }
++
++        let manager = ServerSessionManager::new(Some(path));
++        assert!(manager.client_list().contains_key("test.client"));
++        fs::remove_dir_all(&dir).unwrap();
++    }
++
++    #[test]
++    fn session_is_never_read_empty_while_saving() {
++        let dir = std::env::temp_dir().join(format!("alvr_session_test_{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let path = dir.join("session.json");
++        let session = SessionConfig::default();
++        save_session(&session, &path).unwrap();
++
++        let done = AtomicBool::new(false);
++        thread::scope(|scope| {
++            let reader = scope.spawn(|| {
++                let mut reads = 0;
++                while !done.load(Ordering::Relaxed) {
++                    // Same access as the driver: no retries
++                    if let Ok(content) = fs::read_to_string(&path) {
++                        json::from_str::<json::Value>(&content).expect("incomplete session");
++                        reads += 1;
++                    }
++                }
++                reads
++            });
++
++            for _ in 0..300 {
++                save_session(&session, &path).unwrap();
++            }
++            done.store(true, Ordering::Relaxed);
++            assert!(reader.join().unwrap() > 0);
++        });
++
++        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "leftover files");
++        fs::remove_dir_all(&dir).unwrap();
++    }
++}
+diff --git a/alvr/server_openvr/cpp/alvr_server/Settings.cpp b/alvr/server_openvr/cpp/alvr_server/Settings.cpp
+index 6c95ef0..51bbe59 100644
+--- a/alvr/server_openvr/cpp/alvr_server/Settings.cpp
++++ b/alvr/server_openvr/cpp/alvr_server/Settings.cpp
+@@ -1,11 +1,13 @@
+ #include "Settings.h"
+ #include "Logger.h"
+ #include "bindings.h"
++#include <chrono>
+ #include <cstdlib>
+ #include <filesystem>
+ #include <fstream>
+ #include <streambuf>
+ #include <string>
++#include <thread>
+ 
+ #define PICOJSON_USE_INT64
+ #include "include/picojson.h"
+@@ -16,6 +18,31 @@ extern uint64_t g_DriverTestMode;
+ 
+ Settings Settings::m_Instance;
+ 
++// The dashboard may be replacing the file: it can fail to open or be incomplete for a moment
++static std::string ReadSession(const char* path, picojson::value& v) {
++    std::string err;
++    for (int i = 0; i < 30; i++) {
++        if (i > 0) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(10));
++        }
++
++        auto sessionFile = std::ifstream(path);
++        if (!sessionFile) {
++            err = "cannot open the file";
++            continue;
++        }
++
++        auto json = std::string(
++            std::istreambuf_iterator<char>(sessionFile), std::istreambuf_iterator<char>()
++        );
++        err = picojson::parse(v, json);
++        if (err.empty()) {
++            break;
++        }
++    }
++    return err;
++}
++
+ Settings::Settings()
+     : m_loaded(false) { }
+ 
+@@ -23,14 +50,8 @@ Settings::~Settings() { }
+ 
+ void Settings::Load() {
+     try {
+-        auto sessionFile = std::ifstream(g_sessionPath);
+-
+-        auto json = std::string(
+-            std::istreambuf_iterator<char>(sessionFile), std::istreambuf_iterator<char>()
+-        );
+-
+         picojson::value v;
+-        std::string err = picojson::parse(v, json);
++        std::string err = ReadSession(g_sessionPath, v);
+         if (!err.empty()) {
+             Error("Error on parsing session config (%s): %hs\n", g_sessionPath, err.c_str());
+             return;
 diff --git a/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp b/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp
 index edbd29f..2c52f9e 100644
 --- a/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp
@@ -8813,9 +9234,27 @@ index 8d66d79..2fa90d6 100644
          return ptr::null_mut();
      };
 diff --git a/alvr/session/src/settings.rs b/alvr/session/src/settings.rs
-index 154ddb8..a49e576 100644
+index 154ddb8..bf92526 100644
 --- a/alvr/session/src/settings.rs
 +++ b/alvr/session/src/settings.rs
+@@ -368,7 +368,7 @@ pub struct EncoderLatencyLimiter {
+ pub struct DecoderLatencyLimiter {
+     #[schema(strings(
+         display_name = "Maximum decoder latency",
+-        help = "When the decoder latency goes above this threshold, the bitrate will be reduced"
++        help = "When the average decoder latency goes above this threshold, the bitrate will be reduced"
+     ))]
+     #[schema(flag = "real-time")]
+     #[schema(gui(slider(min = 1, max = 50)), suffix = "ms")]
+@@ -376,7 +376,7 @@ pub struct DecoderLatencyLimiter {
+ 
+     #[schema(strings(
+         display_name = "latency overstep",
+-        help = "Number of consecutive frames above the threshold to trigger a bitrate reduction"
++        help = "Number of frames averaged before each bitrate change"
+     ))]
+     #[schema(flag = "real-time")]
+     #[schema(gui(slider(min = 1, max = 100)), suffix = " frames")]
 @@ -1581,8 +1581,9 @@ pub struct Settings {
  
  pub fn session_settings_default() -> SettingsDefault {
@@ -8847,7 +9286,14 @@ index 154ddb8..a49e576 100644
                              content: 100,
                          },
                          min_throughput_mbps: SwitchDefault {
-@@ -1706,7 +1708,7 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -1700,13 +1702,13 @@ pub fn session_settings_default() -> SettingsDefault {
+                             enabled: true,
+                             content: DecoderLatencyLimiterDefault {
+                                 gui_collapsed: false,
+-                                max_decoder_latency_ms: 30,
++                                max_decoder_latency_ms: 20,
+                                 latency_overstep_frames: 90,
+                                 latency_overstep_multiplier: 0.99,
                              },
                          },
                      },

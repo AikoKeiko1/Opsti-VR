@@ -21,7 +21,9 @@ goto virtualdesktop
 :alvr
 "%SystemRoot%\System32\tasklist.exe" /fi "imagename eq Aikest.exe" /fo csv /nh | "%SystemRoot%\System32\find.exe" /i "Aikest.exe" >nul
 if errorlevel 1 (start "" "%APP%") else echo Aikest ya estaba abierto.
-where uv >nul 2>nul && start "Telemetria Aikest" /min "%~dp0telemetria\Telemetria.bat"
+set "PANEL="
+where uv >nul 2>nul && set "PANEL=1"
+if defined PANEL start "Telemetria Aikest" /min /d "%~dp0telemetria" Telemetria.bat
 if exist "%~dp0escritorio-vr\Aikest Escritorio.exe" start "Escritorio Aikest" /min "%~dp0escritorio-vr\Aikest Escritorio.exe"
 
 echo.
@@ -31,5 +33,12 @@ echo   2. En el Quest, abre Aikest.
 echo   3. Si SteamVR se reinicia, espera a que vuelva.
 echo   4. Abre VRChat.
 echo.
+if not defined PANEL (
+  echo El panel de FPS no se abrira porque falta uv. Es opcional. Para tenerlo:
+  echo   winget install --id astral-sh.uv -e
+  echo Despues, cierra esta ventana y abre Jugar.bat otra vez.
+  echo.
+)
 echo Puedes cerrar esta ventana.
+if not defined PANEL pause >nul & exit /b
 timeout /t 20 >nul 2>nul

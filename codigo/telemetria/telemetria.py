@@ -18,6 +18,7 @@ from equipo import Equipo
 AQUI = Path(__file__).resolve().parent
 DLL = next((d for d in (AQUI.parent / b / "bin/win64/openvr_api.dll" for b in ("alvr", "ALVR/build/alvr_streamer_windows")) if d.exists()),
            Path("openvr_api.dll"))  # carpeta publicada o carpeta de desarrollo
+OCULTO = AQUI / "panel-oculto"  # si existe, el panel no se ve; lo crea y lo borra el botón del escritorio en VR
 W, H = 640, 660  # medidas del diseño; se dibuja a E veces ese tamaño y se entrega a la mitad, para suavizar bordes
 E = 3
 VERDE, AMARILLO, ROJO = (76, 217, 150), (255, 190, 70), (255, 105, 110)
@@ -25,6 +26,7 @@ BLANCO, GRIS, AZUL = (242, 245, 250), (188, 196, 212), (104, 170, 255)
 FONDO, TARJETA, RIEL = (13, 16, 24), (26, 31, 43), (52, 60, 78)
 CAMPOS = ["hora", "fps_juego", "fps_visor", "fps_pc", "hz", "latencia_ms", "codificar_ms", "red_ms", "decodificar_ms",
           "mbps", "perdidos_s", "cpu_ms", "gpu_ms", "bateria", "limita",
+          "visor_medio", "juego_medio",  # medias de unos 10 s
           "intervalo_ms", "muestras", "repetidas", "envio_ms", "espera_ms",  # datos en bruto para contrastar
           "cpu_pct", "nucleo_pct", "ram_pct", "gpu_pct", "vram_pct", "ventilador_pct", "gpu_c", "hotspot_c", "vram_c"]
 
@@ -79,6 +81,7 @@ class SteamVR:
             self._ancho = self._fn(self.panel, 21, c.c_int, u64, f)
             self._pegar = self._fn(self.panel, 32, c.c_int, u64, u32, p)
             self._mostrar = self._fn(self.panel, 41, c.c_int, u64)
+            self._esconder = self._fn(self.panel, 42, c.c_int, u64)
             self._imagen = self._fn(self.panel, 60, c.c_int, u64, c.c_char_p)
             crear = self._fn(self.panel, 1, c.c_int, c.c_char_p, c.c_char_p, p)
             self._ok(crear(b"mivrchatlink.telemetria", b"Aikest: telemetria", c.byref(self.handle)))
@@ -128,6 +131,15 @@ class SteamVR:
                 "envio_ms": med(envio), "espera_ms": med(espera),
                 "intervalo_ms": statistics.mean(intervalo) if intervalo else None}
 
+    def visible(self):
+        """Obedece al botón de quitar y poner. Al volver, se coloca de nuevo."""
+        if not OCULTO.exists():
+            return True
+        if self.puesto_en is not None:
+            self._ok(self._esconder(self.handle))
+            self.puesto_en = None
+        return False
+
     def colocar(self):
         if self.sitio == "cabeza":
             disp, m = 0, (1, 0, 0, -.32, 0, 1, 0, -.24, 0, 0, 1, -1)
@@ -173,6 +185,18 @@ def fps_real(d):
     return d["fps_juego"] if d.get("fps_juego") is not None else d.get("fps_visor")
 
 
+def medias(ultimos):
+    """FPS medios del visor y del juego. Cada lectura del visor mide un solo intervalo (un refresco perdido
+    ya marca la mitad), así que solo sirve la media de los intervalos, no una lectura suelta."""
+    if len(ultimos) < 20:
+        return {}
+    return {k: len(ultimos) / sum(1 / x[i] for x in ultimos) for i, k in enumerate(("visor_medio", "juego_medio"))}
+
+
+def visor_pierde(d):
+    return bool(d.get("visor_medio") and d.get("juego_medio") and d["visor_medio"] < d["juego_medio"] * .87)
+
+
 def que_limita(d):
     """Devuelve (texto, color) con el cuello de botella más probable."""
     if not d:
@@ -188,6 +212,9 @@ def que_limita(d):
     if (d.get("decodificar_ms") or 0) > 25:
         return "Visor: baja la resolución o los datos", ROJO
     gpu, cpu = d.get("gpu_ms"), d.get("cpu_ms")
+    pierde = visor_pierde(d)
+    if pierde and (d.get("codificar_ms") or 0) > margen:
+        return "Vídeo: la gráfica no da más, baja la resolución", AMARILLO
     if fps < hz * .92:
         if (d.get("vram_pct") or 0) > 95:
             return "VRAM llena: oculta avatares", ROJO
@@ -199,7 +226,10 @@ def que_limita(d):
             if (cpu or 0) >= (gpu or 0):
                 return "Procesador: oculta avatares", AMARILLO
             return "Gráfica: baja la resolución", AMARILLO
-        return "FPS por debajo de lo previsto", AMARILLO
+        if not pierde:
+            return "FPS por debajo de lo previsto", AMARILLO
+    if pierde:
+        return "El visor pierde imágenes: baja la resolución", AMARILLO
     if 0 < (d.get("bateria") or 0) <= 15:
         return "Batería baja: carga el visor", ROJO
     # Con buenos FPS también hay que avisar: nunca «Todo bien» con un dato en rojo
@@ -362,9 +392,12 @@ class Sesion:
         self.filas.append(fila)
 
     def cerrar(self):
-        self.archivo.close()
+        try:
+            self.archivo.close()
+        finally:  # con el disco lleno también falla el cierre: que no quede un archivo vacío por reintento
+            if not self.filas:
+                self.ruta.unlink()
         if not self.filas:
-            self.ruta.unlink()
             return
         self.filas = [f for f in self.filas if fps_real(f) is not None]
         if not self.filas:
@@ -376,20 +409,50 @@ class Sesion:
               f" | latencia {lat:.0f} ms\nRegistro: {self.ruta}")
 
 
+class Registro:
+    """El registro es opcional: si no se puede guardar, el panel sigue y se reintenta cada minuto."""
+
+    def __init__(self, carpeta):
+        self.carpeta, self.sesion, self.reintento = carpeta, None, 0.0
+
+    def anotar(self, d):
+        if time.monotonic() < self.reintento:
+            return
+        try:
+            self.sesion = self.sesion or Sesion(self.carpeta)
+            self.sesion.anotar(d)
+        except OSError as x:  # carpeta protegida o disco lleno
+            print(f"\nNo puedo guardar el registro: {x}. El panel sigue; lo reintento en un minuto.")
+            self.reintento = time.monotonic() + 60
+            self.cerrar()
+
+    def cerrar(self):
+        sesion, self.sesion = self.sesion, None
+        try:
+            if sesion:
+                sesion.cerrar()
+        except OSError as x:
+            print(f"\nEl registro puede haber quedado incompleto: {x}")
+
+
 async def escuchar(http, a):
     """Una conexión con ALVR, desde que aparece hasta que se cierra."""
     async with http.ws_connect(f"http://127.0.0.1:{a.puerto}/api/events", headers={"X-ALVR": "true"},
                                max_msg_size=0) as ws:
         print("Conectado a ALVR. Esperando datos del visor…")
-        d, historial, vr, sesion, aviso, ultimo = {}, deque(maxlen=120), None, None, "", 0.0
+        d, historial, vr, aviso, ultimo = {}, deque(maxlen=120), None, "", 0.0
+        registro, ultimos = Registro(a.registros), deque(maxlen=20)
         equipo = await asyncio.to_thread(Equipo)
 
         def pintar(img):
             """Actualiza el panel. Si SteamVR falla, lo suelta y se vuelve a crear en la siguiente lectura."""
             nonlocal vr
             try:
+                if not vr.visible():
+                    return True
+                bien = vr.pintar(img())  # primero la imagen: al volver a ponerlo no asoma la antigua
                 vr.colocar()
-                return vr.pintar(img)
+                return bien
             except RuntimeError as x:
                 print(f"\n{x}")
                 vr.cerrar()
@@ -410,7 +473,8 @@ async def escuchar(http, a):
                     # El visor se ha desconectado: que el panel no enseñe datos viejos como actuales
                     if d and time.monotonic() - ultimo > 4:
                         historial.clear()
-                        if not vr or pintar(dibujar({}, historial)):
+                        ultimos.clear()
+                        if not vr or pintar(lambda: dibujar({}, historial)):
                             d = {}  # si no se pudo pintar, se reintenta
                     continue
                 e = json.loads(m.data)["event_type"]
@@ -438,25 +502,29 @@ async def escuchar(http, a):
                         d["cpu_ms"] = d["gpu_ms"] = None
                     elif d["intervalo_ms"]:
                         d["fps_juego"] = min(d["hz"], 1000 / d["intervalo_ms"])
+                if d.get("fps_juego") and d["fps_visor"] > 0:
+                    ultimos.append((d["fps_visor"], d["fps_juego"]))
+                else:
+                    ultimos.clear()
+                d.update(medias(ultimos))
                 if fps_real(d) is not None:
                     historial.append(fps_real(d))
                 else:
                     historial.clear()  # sin juego: que no quede una gráfica antigua
-                img = await asyncio.to_thread(dibujar, d, historial)
+                if a.foto or vr and not OCULTO.exists():
+                    img = await asyncio.to_thread(dibujar, d, historial)
+                    if a.foto:
+                        img.save(a.foto)
                 if vr:
-                    pintar(img)
-                if a.foto:
-                    img.save(a.foto)
-                sesion = sesion or Sesion(a.registros)
-                sesion.anotar(d)
+                    pintar(lambda: img)
+                registro.anotar(d)
                 print(f"\r{fps_real(d) or 0:>3.0f} FPS | {d['latencia_ms']:.0f} ms | {d['mbps']:.0f} Mb/s | "
                       f"CPU {d.get('cpu_pct') or 0:.0f} % | GPU {d.get('gpu_pct') or 0:.0f} % {d.get('gpu_c') or 0} °C | "
                       f"{que_limita(d)[0]:<45}", end="", flush=True)
         finally:
             if vr:
                 vr.cerrar()
-            if sesion:
-                sesion.cerrar()
+            registro.cerrar()
 
 
 async def principal(a):
@@ -469,10 +537,10 @@ async def principal(a):
                 print("\nALVR se ha cerrado. Esperando a que vuelva…")
             except aiohttp.ClientError:
                 pass
-            except OSError as x:  # por ejemplo, disco lleno
+            except OSError as x:
                 if str(x) != aviso:
                     aviso = str(x)
-                    print(f"\nNo puedo guardar el registro: {aviso}")
+                    print(f"\nError: {aviso}")
             if a.una_vez:
                 return
             await asyncio.sleep(2)

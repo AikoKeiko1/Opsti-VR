@@ -126,8 +126,33 @@ static void escribir(const char* t, size_t maximo) {
     }
 }
 
+// ---------- Panel de rendimiento de la muñeca ----------
+// Lo dibuja telemetria.py; el aviso para quitarlo es un archivo vacío, así que la elección se recuerda
+static std::wstring telemetria(const wchar_t* archivo) {
+    wchar_t w[MAX_PATH];
+    GetModuleFileNameW(nullptr, w, MAX_PATH);
+    std::wstring s = w;
+    s = s.substr(0, s.rfind(L'\\'));
+    return s.substr(0, s.rfind(L'\\')) + L"\\telemetria\\" + archivo;
+}
+static bool existe(const std::wstring& r) { return GetFileAttributesW(r.c_str()) != INVALID_FILE_ATTRIBUTES; }
+static bool panel_puesto() { return !existe(telemetria(L"panel-oculto")); }
+static bool panel_abierto() {  // telemetria.py crea este cerrojo mientras funciona
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, L"mivrchatlink-telemetria-8082");
+    if (h) CloseHandle(h);
+    return h != nullptr;
+}
+static bool poner_panel(bool si) {
+    auto r = telemetria(L"panel-oculto");
+    if (si) return DeleteFileW(r.c_str()) || !existe(r);
+    HANDLE h = CreateFileW(r.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
+}
+
 // ---------- Imagen: monitor, puntero y barra de botones ----------
-enum Accion { Cambiar, Menos, Mas, Teclado, Fijar, MonitorExtra, SoloVR };
+enum Accion { Cambiar, Menos, Mas, Teclado, Fijar, MonitorExtra, SoloVR, Panel };
 struct Boton { Accion que; int indice; std::wstring texto; D2D1_RECT_F r; bool activo; };
 
 class Imagen {
@@ -137,6 +162,7 @@ public:
     ComPtr<ID3D11Texture2D> destino;
     int sobre = -1;
     std::wstring aviso;
+    bool hay_panel = existe(telemetria(L"telemetria.py"));
     bool hay_virtual = false;  // controlador del monitor virtual instalado
     pantallas::Modo modo = pantallas::Normal;
     std::wstring virtual_es;   // nombre de Windows del monitor virtual encendido
@@ -202,6 +228,7 @@ public:
         botones.push_back({ Mas, 0, L"+", {}, false });
         botones.push_back({ Teclado, 0, L"Teclado", {}, false });
         botones.push_back({ Fijar, 0, fijado ? L"Quitar de la sala" : L"Fijar en la sala", {}, fijado });
+        if (hay_panel) botones.push_back({ Panel, 0, panel_puesto() ? L"Quitar panel FPS" : L"Poner panel FPS", {}, false });
         if (hay_virtual) {
             botones.push_back({ MonitorExtra, 0, L"Monitor extra", {}, modo == pantallas::Extra });
             botones.push_back({ SoloVR, 0, L"Solo en VR", {}, modo == pantallas::SoloVirtual });
@@ -528,6 +555,11 @@ static void sesion() {
             metros = std::clamp(metros * (b.que == Mas ? 1.15f : 1 / 1.15f), .8f, 5.f);
             medir();
             break;
+        case Panel:
+            if (!panel_abierto()) img.aviso = L"El panel no está abierto. Abre Jugar.bat para ver cómo tenerlo";
+            else if (!poner_panel(!panel_puesto())) img.aviso = L"No se ha podido cambiar el panel";
+            img.colocar((int)lista.size(), cual, fijado, img.indice_virtual(lista));
+            break;
         case MonitorExtra: rat.soltar(); cambiar_modo(img.modo == pantallas::Extra ? pantallas::Normal : pantallas::Extra); break;
         case SoloVR: rat.soltar(); cambiar_modo(img.modo == pantallas::SoloVirtual ? pantallas::Normal : pantallas::SoloVirtual); break;
         case Teclado:
@@ -742,6 +774,12 @@ static int prueba(const wchar_t* ruta) {
         comprobar("a oscuras, insiste siempre", n == 23);
         comprobar("con la mesa bien, no toca nada", !r.toca(pantallas::Mesa) && r.toca(pantallas::SoloElVirtual));
     }
+    if (existe(telemetria(L"telemetria.py"))) {
+        bool antes = panel_puesto();
+        comprobar("quitar el panel", poner_panel(false) && !panel_puesto() && poner_panel(false));
+        comprobar("poner el panel", poner_panel(true) && panel_puesto() && poner_panel(true));
+        poner_panel(antes);
+    }
     printf("monitor virtual: %s\n", pantallas::instalado() ? "instalado" : "no instalado");
 
     auto lista = monitores();
@@ -773,7 +811,7 @@ static int prueba(const wchar_t* ruta) {
         for (int cuantos : { 1, 3, 5 }) {
             img.hay_virtual = cuantos > 1;
             img.colocar(cuantos, 0, true, cuantos > 1 ? cuantos - 1 : -1);
-            if (img.botones.front().r.left < 0 || img.botones.back().r.right > img.W + 1 || (int)img.botones.size() != cuantos + 4 + 2 * img.hay_virtual) { fallos++; printf("MAL  barra con %d monitores\n", cuantos); }
+            if (img.botones.front().r.left < 0 || img.botones.back().r.right > img.W + 1 || (int)img.botones.size() != cuantos + 4 + 2 * img.hay_virtual + img.hay_panel) { fallos++; printf("MAL  barra con %d monitores\n", cuantos); }
         }
         img.perdido();
         bool pide = img.rehacer;

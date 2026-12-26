@@ -4,7 +4,9 @@
 
 Juega a **VRChat y otros juegos de SteamVR** de tu PC en un visor **Meta Quest**, por Wi-Fi y sin cable.
 
-Incluye tu escritorio dentro de VR, un monitor virtual opcional, perfiles para VRChat y un panel de rendimiento.
+Incluye tu escritorio dentro de VR, perfiles para VRChat y un panel de rendimiento.
+
+**Versión 0.2.** [Qué cambia](#novedades) · [Cómo actualizar](#actualizar)
 
 Es una versión modificada de [ALVR 20.14.1](https://github.com/alvr-org/ALVR). No tiene relación con los autores de ALVR, con Meta, con Valve ni con VRChat.
 
@@ -21,7 +23,7 @@ Es una versión modificada de [ALVR 20.14.1](https://github.com/alvr-org/ALVR). 
 | PC (Windows) | [Aikest-PC.zip](descargas/Aikest-PC.zip) |
 | Visor (Quest) | [Aikest-Quest.apk](descargas/Aikest-Quest.apk) |
 
-Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen falta **los dos**, y de la misma versión.
+Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen falta **los dos**. La app del visor es la misma en la 0.1 y la 0.2.
 
 ## Qué necesitas
 
@@ -41,8 +43,8 @@ Abre cada enlace y pulsa el botón de descarga (**Download raw file**). Hacen fa
 3. Haz clic derecho otra vez y elige **Extraer todo**. Usa una carpeta fija, por ejemplo `C:\Aikest`. No lo abras desde dentro del ZIP ni muevas la carpeta después.
 4. Abre la carpeta y haz doble clic en **Jugar.bat**.
 5. Si Windows avisa de que no reconoce la aplicación, es porque no lleva firma de pago. Si confías en este proyecto, pulsa **Más información > Ejecutar de todas formas**.
-6. Se abre el asistente. Pulsa **Siguiente** y, en la página **Firewall**, pulsa **Añadir reglas de firewall** y acepta el permiso.
-7. Elige un perfil. Si no sabes cuál, **Reescalado**.
+6. Se abre el asistente. Pulsa **Siguiente** hasta la página **Firewall**. Allí, pulsa **Añadir reglas de firewall** y acepta el permiso.
+7. Elige un perfil. Si no sabes cuál, **Equilibrado**.
 8. Pulsa **Terminar**.
 
 Si dice que falta `VCRUNTIME140.dll` o `MSVCP140.dll`, instala [Visual C++ de Microsoft (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) y vuelve a probar.
@@ -102,7 +104,9 @@ Están en **Ajustes > Rápidos**. Cambiarlos reinicia SteamVR.
 | Equilibrado | Uso normal |
 | Calidad | Salas tranquilas |
 
-En salas llenas ayuda más ocultar avatares en VRChat que bajar la resolución.
+En salas llenas suele limitar el procesador. Ayuda más ocultar avatares en VRChat y bajar a **72 Hz** que bajar la resolución.
+
+Si eliges una resolución a mano, el reescalado se apaga.
 
 ## Tu escritorio dentro de VR
 
@@ -110,23 +114,9 @@ Con SteamVR en marcha, abre su menú y pulsa el icono del diablito.
 
 - Apunta con el láser y usa el gatillo como clic. El joystick mueve la página.
 - **−** y **+** cambian el tamaño, y **Teclado** sirve para escribir en Windows.
+- **Quitar panel FPS** y **Poner panel FPS** esconden o enseñan el panel de la muñeca.
 - **Fijar en la sala** deja la pantalla delante de ti aunque cierres el menú.
 - No se pueden pulsar los avisos de permisos de Windows ni los programas abiertos como administrador.
-
-### Monitor virtual (opcional)
-
-Añade una pantalla que solo existe en VR, para poder apagar los monitores de la mesa.
-
-1. Cierra SteamVR.
-2. Haz doble clic en **Instalar monitor virtual.bat**.
-3. Descarga [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), comprueba que es auténtico y pide permiso de administrador. Las pantallas pueden parpadear.
-4. En la barra del escritorio en VR aparecen **Monitor extra** y **Solo en VR**.
-
-> **Para recuperar tus monitores:** pulsa **Ctrl+Alt+Inicio** en el teclado, o cierra SteamVR. Hazlo **antes** de volver a encenderlos. Como último recurso, `Win+P` cambia las pantallas desde Windows.
-
-Apagar los monitores con su botón y los equipos con varios monitores todavía no se han probado a fondo. Prueba primero **Monitor extra**.
-
-Para quitarlo: **Quitar monitor virtual.bat**.
 
 ## Panel de rendimiento (opcional)
 
@@ -138,7 +128,9 @@ Muestra en la muñeca izquierda los FPS, la latencia, el uso y las temperaturas.
 winget install --id astral-sh.uv -e
 ```
 
-Después, cierra y vuelve a abrir **Jugar.bat**. Las temperaturas de la gráfica pueden no salir en todas las marcas.
+Después, cierra y vuelve a abrir **Jugar.bat**. La primera vez descarga lo que necesita.
+
+El uso, la memoria y las temperaturas de la gráfica solo salen en tarjetas **AMD**. Con NVIDIA o Intel, el resto del panel funciona, pero esos datos quedan vacíos.
 
 ---
 
@@ -147,36 +139,62 @@ Después, cierra y vuelve a abrir **Jugar.bat**. Las temperaturas de la gráfica
 | Problema | Qué hacer |
 |---|---|
 | El visor no aparece en Dispositivos | Comprueba que está en la misma red que el PC, sin red de invitados ni VPN. Repite las reglas de firewall en **Instalación**. |
-| No se conecta tras actualizar | Instala el PC y el APK de la misma descarga. |
+| No se conecta tras actualizar | Descarga otra vez los dos archivos de esta página e instálalos. |
+| No sale el panel de la muñeca | Necesita `uv`. **Jugar.bat** avisa si falta. |
+| No se puede borrar o reemplazar la carpeta | Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**. |
 | El APK no se instala | Desinstala antes la app oficial de ALVR del visor. |
 | La imagen va a tirones | Usa el perfil **Salas llenas** o **Reescalado** y Wi-Fi de 5 o 6 GHz cerca del router. |
 | El borde de abajo se ve borroso | En **Ajustes > Rápidos**, pon la reducción de detalle en los bordes en Media. Exige más al visor. |
 | Los amigos no te oyen | El micrófono del visor necesita un cable de audio virtual. Lo explica el asistente. |
 | Todo va raro tras tocar ajustes | **Instalación > Abrir el asistente > Restablecer ajustes**. |
 
-Para informar de un fallo, abre un **Issue** e indica tu tarjeta gráfica, tu visor y qué estabas haciendo.
+Para informar de un fallo, abre un **Issue** e indica la versión de Aikest, tu tarjeta gráfica, tu visor y qué estabas haciendo.
+
+## Actualizar
+
+Tus ajustes y tus visores se conservan.
+
+1. Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**.
+2. Descarga el **Aikest-PC.zip** nuevo y extráelo en otra carpeta.
+3. Copia todo lo que hay dentro de la carpeta nueva encima de la antigua y acepta reemplazar los archivos.
+4. Abre **Jugar.bat** y, en **Ajustes > Rápidos**, pulsa tu perfil otra vez para recibir los valores nuevos.
+
+La versión aparece en el título de la ventana de Aikest. De la 0.1 a la 0.2 no hace falta reinstalar nada en el visor.
+
+## Novedades
+
+**0.2**
+
+- El panel avisa cuando el visor pierde imágenes y dice si limita el procesador, la gráfica o el vídeo.
+- Los perfiles dejan más margen a la gráfica para comprimir el vídeo.
+- Los datos de vídeo bajan antes si el visor va lento, y vuelven a subir cuando se recupera.
+- Se evita leer los ajustes mientras se guardan, y nunca se sustituyen si no se han podido leer.
+- Botón para quitar y poner el panel de la muñeca.
+- Restablecer el códec y los hercios vuelve a los valores correctos.
+- Se retira el monitor virtual. Si lo instalaste con la 0.1, ejecuta **Quitar monitor virtual.bat** en tu carpeta antigua.
 
 ## Desinstalar
 
-1. Si instalaste el monitor virtual, ejecuta **Quitar monitor virtual.bat**.
-2. En Aikest, abre **Instalación** y pulsa **Quitar reglas de firewall**.
-3. En la misma página, junto a la carpeta de Aikest en la lista de controladores registrados, pulsa **Quitar**.
-4. Cierra Aikest y SteamVR y borra la carpeta.
-5. En el visor, desinstala Aikest desde la biblioteca.
+1. En Aikest, abre **Instalación** y pulsa **Quitar reglas de firewall**.
+2. En la misma página, junto a la carpeta de Aikest en la lista de controladores registrados, pulsa **Quitar**.
+3. Cierra Aikest, SteamVR y las ventanas minimizadas **Escritorio Aikest** y **Telemetria Aikest**.
+4. Si instalaste el monitor virtual con la versión 0.1, ejecuta **Quitar monitor virtual.bat**.
+5. Borra la carpeta.
+6. En el visor, desinstala Aikest desde la biblioteca.
 
 ## Código y licencias
 
 En `codigo/` están los cambios de Aikest:
 
 - `mi-version.patch`: los cambios sobre ALVR, a partir de la etiqueta `v20.14.1`.
-- `escritorio-vr/`: el escritorio en VR y el monitor virtual.
+- `escritorio-vr/`: el escritorio en VR.
 - `telemetria/`: el panel de rendimiento.
 
-Para ver los cambios aplicados a ALVR:
+Para ver los cambios aplicados a ALVR, abre una terminal dentro de `codigo/`:
 
 ```powershell
 git clone --branch v20.14.1 --recurse-submodules https://github.com/alvr-org/ALVR.git
 git -C ALVR apply ../mi-version.patch
 ```
 
-ALVR tiene [licencia MIT](LICENSE), de polygraphene y alvr-org. OpenVR es de Valve y tiene [licencia BSD](LICENSE-OpenVR). El monitor virtual es un proyecto aparte y se descarga de su página oficial.
+ALVR tiene [licencia MIT](LICENSE), de polygraphene y alvr-org. OpenVR es de Valve y tiene [licencia BSD](LICENSE-OpenVR). El resto de componentes está en [LICENCIAS-TERCEROS.txt](LICENCIAS-TERCEROS.txt).
