@@ -5,7 +5,10 @@ Al darle un archivo nuevo cada vez, SteamVR lo carga aparte y el panel puede par
 import ctypes as c
 
 RGBA, UN_USO, RECURSO_Y_DESTINO, COMPARTIDA = 28, 0, 0x8 | 0x20, 0x2
-CREAR_TEXTURA, ACTUALIZAR, VACIAR, SOLTAR, ADAPTADORES, ESTADO = 5, 48, 111, 2, 12, 39  # posición en las tablas de Direct3D 11 y DXGI
+CREAR_TEXTURA, ACTUALIZAR, VACIAR, SOLTAR, ADAPTADORES, ESTADO, DATOS = 5, 48, 111, 2, 12, 39, 8  # posición en las tablas de Direct3D 11 y DXGI
+
+
+FABRICA = (c.c_byte * 16).from_buffer_copy(bytes.fromhex("78ae0a77 6ff2ba4d a829253c 83d1b387"))  # IDXGIFactory1
 
 
 class Descripcion(c.Structure):
@@ -28,6 +31,23 @@ def bien(hr, que):
         raise OSError(f"{que} (0x{hr & 0xffffffff:08x})")
 
 
+def tarjetas():
+    """(marca, memoria propia) de cada gráfica del PC."""
+    fabrica, p, lista = c.c_void_p(), c.c_void_p, []
+    crear = c.WinDLL("dxgi").CreateDXGIFactory1
+    crear.argtypes, crear.restype = [p, p], c.c_long
+    bien(crear(FABRICA, c.byref(fabrica)), "DXGI")
+    while True:
+        a, d = p(), c.create_string_buffer(312)  # DXGI_ADAPTER_DESC: la marca en el byte 256 y la memoria en el 272
+        if llamar(fabrica, ADAPTADORES, c.c_long, (c.c_uint32, p), len(lista), c.byref(a)) < 0:
+            break
+        llamar(a, DATOS, c.c_long, (p,), d)
+        lista.append((int.from_bytes(d[256:260], "little"), int.from_bytes(d[272:280], "little")))
+        llamar(a, SOLTAR, c.c_ulong, ())
+    llamar(fabrica, SOLTAR, c.c_ulong, ())
+    return lista
+
+
 class Textura:
     def __init__(self, ancho, alto, tarjeta=-1):
         """tarjeta: la que usa SteamVR, para portátiles con dos; -1 si no lo dice."""
@@ -37,10 +57,9 @@ class Textura:
         p, u = c.c_void_p, c.c_uint32
         try:
             if tarjeta >= 0:
-                guid = (c.c_byte * 16).from_buffer_copy(bytes.fromhex("78ae0a77 6ff2ba4d a829253c 83d1b387"))  # IDXGIFactory1
                 crear = c.WinDLL("dxgi").CreateDXGIFactory1
                 crear.argtypes, crear.restype = [p, p], c.c_long
-                bien(crear(c.byref(guid), c.byref(fabrica)), "DXGI")
+                bien(crear(FABRICA, c.byref(fabrica)), "DXGI")
                 bien(llamar(fabrica, ADAPTADORES, c.c_long, (u, p), tarjeta, c.byref(adaptador)), "Tarjeta gráfica")
             crear = c.WinDLL("d3d11").D3D11CreateDevice
             crear.argtypes, crear.restype = [p, c.c_int, p, u, p, u, u, p, p, p], c.c_long

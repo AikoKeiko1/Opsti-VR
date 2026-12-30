@@ -47,12 +47,16 @@ struct Monitor {
     int alto() const { return zona.bottom - zona.top; }
 };
 
-static std::vector<Monitor> monitores(ComPtr<IDXGIFactory1>* fabrica = nullptr) {
+// tarjeta: la que usa SteamVR. En portátiles con dos, no puede leer la imagen de un monitor conectado a la otra.
+// Se compara el modelo y no el número: Windows puede listar la misma gráfica varias veces.
+static std::vector<Monitor> monitores(ComPtr<IDXGIFactory1>* fabrica = nullptr, const DXGI_ADAPTER_DESC1* tarjeta = nullptr) {
     std::vector<Monitor> lista;
     ComPtr<IDXGIFactory1> f;
     ok(CreateDXGIFactory1(IID_PPV_ARGS(&f)), "DXGI");
     ComPtr<IDXGIAdapter1> a;
+    DXGI_ADAPTER_DESC1 esta{};
     for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++) {
+        if (tarjeta && a->GetDesc1(&esta) == S_OK && (esta.VendorId != tarjeta->VendorId || esta.DeviceId != tarjeta->DeviceId)) continue;
         ComPtr<IDXGIOutput> o;
         for (UINT j = 0; a->EnumOutputs(j, &o) == S_OK; j++) {
             DXGI_OUTPUT_DESC d;
@@ -444,6 +448,10 @@ struct Raton {
     ~Raton() { soltar(); }
 };
 
+// Abierto por Aikest no hay ventana que cerrar: termina cuando termina él
+static HANDLE padre = nullptr;
+static bool sin_padre() { return padre && WaitForSingleObject(padre, 0) == WAIT_OBJECT_0; }
+
 static pantallas::Automatico automatico;  // monitor virtual, si está instalado
 
 static void sesion() {
@@ -454,8 +462,15 @@ static void sesion() {
     o->SetOverlayFromFile(mini, (carpeta() + "\\icono.png").c_str());
 
     ComPtr<IDXGIFactory1> fabrica;
-    auto lista = monitores(&fabrica);
-    if (lista.empty()) throw std::runtime_error("No hay monitores");
+    // Solo al empezar: el número cambia si cambia el monitor principal; el modelo, no
+    int32_t numero = -1;
+    vr::VRSystem()->GetDXGIOutputInfo(&numero);
+    DXGI_ADAPTER_DESC1 modelo{}, *tarjeta = nullptr;
+    ComPtr<IDXGIAdapter1> suya;
+    ok(CreateDXGIFactory1(IID_PPV_ARGS(&fabrica)), "DXGI");
+    if (numero >= 0 && fabrica->EnumAdapters1(numero, &suya) == S_OK && suya->GetDesc1(&modelo) == S_OK) tarjeta = &modelo;
+    auto lista = monitores(&fabrica, tarjeta);
+    if (lista.empty()) throw std::runtime_error("No hay ning\u00fan monitor en la gr\u00e1fica que usa SteamVR");
     int cual = 0;
     for (size_t i = 0; i < lista.size(); i++)
         if (lista[i].zona.left == 0 && lista[i].zona.top == 0) cual = (int)i;  // el principal
@@ -480,7 +495,7 @@ static void sesion() {
     };
     // Vuelve a mirar qué monitores hay; false si Windows aún no ha terminado de cambiarlos
     auto actualizar = [&](std::wstring ver) {
-        auto otra = monitores(&fabrica);
+        auto otra = monitores(&fabrica, tarjeta);
         if (otra.empty()) { img.rehacer = true; return false; }
         lista = otra;
         cual = 0;
@@ -499,7 +514,7 @@ static void sesion() {
 
     auto accion = [&](const Boton b, vr::VROverlayHandle_t desde) {
         switch (b.que) {
-        case Cambiar: lista = monitores(&fabrica); cual = std::min(b.indice, (int)lista.size() - 1); if (cual < 0) throw std::runtime_error("No hay monitores"); preparar(); break;
+        case Cambiar: lista = monitores(&fabrica, tarjeta); cual = std::min(b.indice, (int)lista.size() - 1); if (cual < 0) throw std::runtime_error("No hay monitores"); preparar(); break;
         case Menos: case Mas:
             metros = std::clamp(metros * (b.que == Mas ? 1.15f : 1 / 1.15f), .8f, 5.f);
             medir();
@@ -573,7 +588,7 @@ static void sesion() {
         bool toca = inicio - revision > std::chrono::seconds(2);
         if (toca) {
             revision = inicio;
-            if (!steamvr_abierto()) return;  // cerrado sin avisar
+            if (!steamvr_abierto() || sin_padre()) return;  // cerrado sin avisar
             automatico.paso(true);
         }
         vr::VREvent_t e;
@@ -785,13 +800,24 @@ int wmain(int n, wchar_t** a) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     try {
         if (n == 3 && !wcscmp(a[1], L"--prueba")) return prueba(a[2]);
-        CreateMutexW(nullptr, FALSE, L"aikest-escritorio-vr");
-        if (GetLastError() == ERROR_ALREADY_EXISTS) { printf("El escritorio de Aikest ya est\u00e1 abierto.\n"); return 1; }
+        if (n == 3 && !wcscmp(a[1], L"--padre")) {
+            setvbuf(stdout, nullptr, _IONBF, 0);  // va a un archivo: que se escriba al momento
+            padre = OpenProcess(SYNCHRONIZE, FALSE, wcstoul(a[2], nullptr, 10));
+            if (!padre) return 0;  // ya se ha cerrado
+        }
+        bool otro = true;
+        for (int i = 0; otro && i < (padre ? 20 : 1); i++) {  // al reabrir Aikest enseguida, el anterior tarda un poco en salir
+            if (i) Sleep(500);
+            HANDLE h = CreateMutexW(nullptr, FALSE, L"aikest-escritorio-vr");
+            otro = GetLastError() == ERROR_ALREADY_EXISTS;
+            if (otro && h) CloseHandle(h);
+        }
+        if (otro) { printf("El escritorio de Aikest ya est\u00e1 abierto.\n"); return 1; }
     } catch (const std::exception& e) { printf("%s\n", e.what()); return 1; }
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     printf("Escritorio de Aikest. Esperando a SteamVR\u2026\n");
     std::string aviso;
-    for (;;) {
+    while (!sin_padre()) {
         automatico.paso(steamvr_abierto());
         if (conectar()) {
             try { sesion(); aviso.clear(); printf("SteamVR se ha cerrado. Esperando a que vuelva\u2026\n"); }
@@ -799,11 +825,12 @@ int wmain(int n, wchar_t** a) {
                 if (aviso != e.what()) printf("%s\n", (aviso = e.what()).c_str());
             }
             vr::VR_Shutdown();
-            for (int i = 0; aviso.empty() && steamvr_abierto() && i < 60; i++) {  // que termine de cerrarse
+            for (int i = 0; aviso.empty() && steamvr_abierto() && !sin_padre() && i < 60; i++) {  // que termine de cerrarse
                 Sleep(500);
                 if (i % 4 == 3) automatico.paso(false);
             }
         }
         Sleep(3000);
     }
+    return 0;
 }

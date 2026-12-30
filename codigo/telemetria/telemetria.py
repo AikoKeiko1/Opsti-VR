@@ -6,8 +6,9 @@
 
 Solo lee los datos que publican ALVR y SteamVR. No toca VRChat.
 """
-import argparse, asyncio, csv, ctypes as c, json, re, statistics, sys, tempfile, time
+import _thread, argparse, asyncio, csv, ctypes as c, json, re, statistics, sys, tempfile, threading, time, traceback
 from collections import deque
+from contextlib import suppress
 from pathlib import Path
 
 import aiohttp
@@ -20,7 +21,7 @@ AQUI = Path(__file__).resolve().parent
 DLL = next((d for d in (AQUI.parent / b / "bin/win64/openvr_api.dll" for b in ("alvr", "ALVR/build/alvr_streamer_windows")) if d.exists()),
            Path("openvr_api.dll"))  # carpeta publicada o carpeta de desarrollo
 OCULTO = AQUI / "panel-oculto"  # si existe, el panel no se ve; lo crea y lo borra el botón del escritorio en VR
-W, H = 640, 660  # medidas del diseño; se dibuja a E veces ese tamaño y se entrega a la mitad, para suavizar bordes
+W, H = 640, 756  # medidas del diseño; se dibuja a E veces ese tamaño y se entrega a la mitad, para suavizar bordes
 E = 3
 VERDE, AMARILLO, ROJO = (76, 217, 150), (255, 190, 70), (255, 105, 110)
 BLANCO, GRIS, AZUL = (242, 245, 250), (188, 196, 212), (104, 170, 255)
@@ -28,7 +29,7 @@ FONDO, TARJETA, RIEL = (13, 16, 24), (26, 31, 43), (52, 60, 78)
 CAMPOS = ["hora", "fps_juego", "fps_visor", "fps_pc", "hz", "latencia_ms", "codificar_ms", "red_ms", "decodificar_ms",
           "mbps", "perdidos_s", "cpu_ms", "gpu_ms", "bateria", "limita",
           "visor_medio", "juego_medio",  # medias de unos 10 s
-          "intervalo_ms", "muestras", "repetidas", "envio_ms", "espera_ms", "mando",  # datos en bruto para contrastar
+          "intervalo_ms", "muestras", "repetidas", "envio_ms", "espera_ms", "mando", "bateria_izq", "bateria_der",  # datos en bruto para contrastar
           "cpu_pct", "nucleo_pct", "ram_pct", "gpu_pct", "vram_pct", "ventilador_pct", "gpu_c", "hotspot_c", "vram_c", "ajustes", "version"]
 
 
@@ -77,6 +78,7 @@ class SteamVR:
             u32, u64, f, p = c.c_uint32, c.c_uint64, c.c_float, c.c_void_p
             self._tarjeta = self._fn(self.sistema, 7, None, p)
             self._mando = self._fn(self.sistema, 17, u32, c.c_int)
+            self._prop_si = self._fn(self.sistema, 21, c.c_bool, u32, c.c_int, p)
             self._prop = self._fn(self.sistema, 22, f, u32, c.c_int, p)
             self._evento = self._fn(self.sistema, 29, c.c_bool, p, u32)
             self._adios = self._fn(self.sistema, 43, None)
@@ -112,6 +114,15 @@ class SteamVR:
 
     def hz(self):
         return self._prop(0, 2002, None)  # Prop_DisplayFrequency_Float
+
+    def baterias(self):
+        """Carga de los mandos en %, o None. La app del Quest solo la manda si se le dio permiso por USB."""
+        d = {}
+        for clave, papel in (("bateria_izq", 1), ("bateria_der", 2)):
+            i = self._mando(papel)
+            hay = i != 0xFFFFFFFF and self._prop_si(i, 1026, None)  # Prop_DeviceProvidesBatteryStatus_Bool
+            d[clave] = self._prop(i, 1012, None) * 100 if hay else None  # Prop_DeviceBatteryPercentage_Float
+        return d
 
     def tiempos(self):
         """Tiempos de los últimos fotogramas del juego, o None si no hay ninguno dibujando."""
@@ -287,6 +298,8 @@ def que_limita(d):
         return "El visor pierde imágenes: baja la resolución", AMARILLO
     if 0 < (d.get("bateria") or 0) <= 15:
         return "Batería baja: carga el visor", ROJO
+    if any(d.get(k) is not None and d[k] <= 10 for k in ("bateria_izq", "bateria_der")):
+        return "Batería baja: cambia la pila del mando", ROJO
     # Con buenos FPS también hay que avisar: nunca «Todo bien» con un dato en rojo
     for clave, tope, texto in (("latencia_ms", 110, "Latencia alta: baja los datos"), ("gpu_c", 85, "Gráfica caliente: ventila el PC"),
                                ("ram_pct", 92, "RAM casi llena: cierra programas"), ("vram_pct", 95, "VRAM casi llena: oculta avatares")):
@@ -370,16 +383,7 @@ def dibujar(d, historial):
     z.texto(98, 122, "–" if fps is None else f"{fps:.0f}", BLANCO if fps else GRIS, "g", "ms")
     z.texto(98, 170, "FPS", GRIS, "p", "ms")
 
-    # Hora y batería
-    z.texto(198, 46, time.strftime("%H:%M"), BLANCO, "b")
-    bat = d.get("bateria")
-    if bat is not None:
-        cb = color(bat, 30, 15, True)
-        z.caja(W - 66, 26, W - 30, 46, 5, cb)
-        z.caja(W - 63, 29, W - 33, 43, 3, FONDO)
-        z.caja(W - 29, 32, W - 25, 40, 1, cb)
-        z.caja(W - 61, 31, W - 61 + max(2, 26 * min(bat, 100) / 100), 41, 2, cb)
-        z.texto(W - 76, 46, f"Visor {bat} %", cb if bat <= 30 else BLANCO, "p", "rs")
+    z.texto(W - 30, 46, time.strftime("%H:%M"), BLANCO, "b", "rs")
 
     # Último minuto de FPS, con la referencia de los hercios y de la mitad
     x0, y0, x1, y1 = 198, 66, W - 70, 168
@@ -436,6 +440,22 @@ def dibujar(d, historial):
             z.texto(cx, y + 69, n(k, formato) if (d.get(k) or 0) < 1000 else "+999", cv, "m", "ms")
             if cv in (AMARILLO, ROJO):
                 z.alerta(cx - F["p"].getlength(nombre) / E / 2 - 24, y + 30, cv)
+    # Baterías, con los mandos en el lado de cada mano
+    z.caja(20, 648, W - 20, 732, 18, TARJETA)
+    paso = (W - 40) / 3
+    for i, (nombre, k) in enumerate((("Mando izq.", "bateria_izq"), ("Visor", "bateria"), ("Mando der.", "bateria_der"))):
+        cx, v = 20 + paso * (i + .5), d.get(k)
+        cb = GRIS if v is None else color(v, 30, 15, True)
+        z.texto(cx, 679, nombre, GRIS, "p", "ms")
+        if cb in (AMARILLO, ROJO):
+            z.alerta(cx - F["p"].getlength(nombre) / E / 2 - 24, 678, cb)
+        z.texto(cx + 22, 717, "–" if v is None else f"{v:.0f} %", cb if cb != VERDE else BLANCO, "m", "ms")
+        x = cx + 22 - F["m"].getlength("100 %") / E / 2 - 46  # dibujo de la pila
+        z.caja(x, 696, x + 36, 716, 5, cb)
+        z.caja(x + 3, 699, x + 33, 713, 3, TARJETA)
+        z.caja(x + 37, 702, x + 41, 710, 1, cb)
+        if v:
+            z.caja(x + 5, 701, x + 5 + max(2, 26 * min(v, 100) / 100), 711, 2, cb)
     img = z.img.reduce(2)
     img.putalpha(SILUETA)  # al final: reducir con transparencia cuesta el doble
     return img
@@ -449,28 +469,29 @@ class Sesion:
         self.archivo = open(self.ruta, "w", newline="", encoding="utf-8")
         self.csv = csv.DictWriter(self.archivo, CAMPOS, extrasaction="ignore")
         self.csv.writeheader()
-        self.filas, self.inicio = [], time.monotonic()
+        self.hay, self.fps, self.lat, self.inicio = False, [], [], time.monotonic()
 
     def anotar(self, d):
         fila = {**d, "hora": time.strftime("%H:%M:%S"), "limita": que_limita(d)[0].split(":")[0]}
         self.csv.writerow({k: round(v, 2) if isinstance(v, float) else v for k, v in fila.items()})
         self.archivo.flush()
-        self.filas.append(fila)
+        self.hay = True
+        if fps_real(fila) is not None:
+            self.fps.append(round(fps_real(fila)))
+            self.lat.append(fila["latencia_ms"])
 
     def cerrar(self):
         try:
             self.archivo.close()
         finally:  # con el disco lleno también falla el cierre: que no quede un archivo vacío por reintento
-            if not self.filas:
+            if not self.hay:
                 self.ruta.unlink()
-        if not self.filas:
+        if not self.hay:
             return
-        self.filas = [f for f in self.filas if fps_real(f) is not None]
-        if not self.filas:
+        if not self.fps:
             print(f"\nSin juego en esta sesión. Registro: {self.ruta}")
             return
-        fps = sorted(round(fps_real(f)) for f in self.filas)
-        lat = statistics.median(f["latencia_ms"] for f in self.filas)
+        fps, lat = sorted(self.fps), statistics.median(self.lat)
         print(f"\nResumen: {time.monotonic() - self.inicio:.0f} s | FPS medio {statistics.mean(fps):.0f}, peor 5 % {fps[len(fps) // 20]}"
               f" | latencia {lat:.0f} ms\nRegistro: {self.ruta}")
 
@@ -501,15 +522,15 @@ class Registro:
             print(f"\nEl registro puede haber quedado incompleto: {x}")
 
 
-async def escuchar(http, a):
+async def escuchar(http, a, equipo):
     """Una conexión con ALVR, desde que aparece hasta que se cierra."""
     async with http.ws_connect(f"http://127.0.0.1:{a.puerto}/api/events", headers={"X-ALVR": "true"},
                                max_msg_size=0) as ws:
         print("Conectado a ALVR. Esperando datos del visor…")
-        d, historial, vr, aviso, ultimo, puestos = {}, deque(maxlen=120), None, "", 0.0, None
+        d, historial, vr, aviso, ultimo, puestos, leidos = {}, deque(maxlen=120), None, "", 0.0, None, 0.0
         cuadros, perdidos, sello = 0, None, None  # imágenes enseñadas por el visor y paquetes perdidos hasta la lectura anterior
         registro, ultimos = Registro(a.registros), deque(maxlen=20)
-        equipo = await asyncio.to_thread(Equipo)
+        toca = False
         SteamVR.fallos_textura = 0  # SteamVR ha vuelto a empezar
 
         def pintar(img):
@@ -528,8 +549,8 @@ async def escuchar(http, a):
                 return True
 
         try:
-            img = None
             while True:
+                img = None
                 try:
                     m = await ws.receive(timeout=1)
                 except asyncio.TimeoutError:
@@ -557,10 +578,12 @@ async def escuchar(http, a):
                 pasado, ultimo = ahora - ultimo, ahora
                 sello, antes = reloj(mensaje.get("timestamp")), sello
                 if pasado > 4:  # el visor acaba de conectarse: son los que va a usar
-                    puestos, cuadros, perdidos = ajustes(), 0, None
+                    leidos, cuadros, perdidos = 0.0, 0, None
                 elif sello is not None and antes is not None:  # la hora de SteamVR: aquí pueden llegar varias de golpe
                     pasado = (sello - antes) % 86400
                 pasado = max(pasado, .25)
+                if ahora - leidos > 30:  # los Mb/s se pueden cambiar jugando
+                    puestos, leidos = ajustes(), ahora
                 total = s["packets_lost_total"]
                 nuevos = s["packets_lost_per_sec"] if perdidos is None else max(0, total - perdidos) / pasado
                 visor, cuadros, perdidos = cuadros / pasado or s["client_fps"], 0, total
@@ -580,6 +603,7 @@ async def escuchar(http, a):
                 if vr:
                     d["hz"] = vr.hz() or a.hz
                     d.update(vr.tiempos() or {})
+                    d.update(vr.baterias())
                     # Gráfica a cero: VRChat no está dibujando (menú, carga o pausa) y esos FPS no son suyos
                     d["sin_juego"] = (d.get("gpu_ms") or 0) < .05
                     if d["sin_juego"]:
@@ -595,31 +619,37 @@ async def escuchar(http, a):
                     historial.append(fps_real(d))
                 else:
                     historial.clear()  # sin juego: que no quede una gráfica antigua
-                if a.foto or vr and not OCULTO.exists():
+                toca = not toca  # dibujar es lo que más gasta: una de cada dos lecturas, una vez por segundo
+                if a.foto or toca and vr and not OCULTO.exists():
                     img = await asyncio.to_thread(dibujar, d, historial)
                     if a.foto:
                         img.save(a.foto)
-                if vr:
+                if vr and toca:
                     pintar(lambda: img or dibujar(d, historial))
-                    d["mando"] = vr.puesto_en if vr else None  # si cambia mucho, el panel salta de sitio
+                if vr:
+                    d["mando"] = vr.puesto_en  # si cambia mucho, el panel salta de sitio
                 if not OCULTO.exists():  # sin panel tampoco se guardan datos
                     registro.anotar(d)
-                print(f"\r{fps_real(d) or 0:>3.0f} FPS | {d['latencia_ms']:.0f} ms | {d['mbps']:.0f} Mb/s | "
-                      f"CPU {d.get('cpu_pct') or 0:.0f} % | GPU {d.get('gpu_pct') or 0:.0f} % {d.get('gpu_c') or 0} °C | "
-                      f"{que_limita(d)[0]:<45}", end="", flush=True)
+                if sys.stdout.isatty():
+                    print(f"\r{fps_real(d) or 0:>3.0f} FPS | {d['latencia_ms']:.0f} ms | {d['mbps']:.0f} Mb/s | "
+                          f"CPU {d.get('cpu_pct') or 0:.0f} % | GPU {d.get('gpu_pct') or 0:.0f} % {d.get('gpu_c') or 0} °C | "
+                          f"{que_limita(d)[0]:<45}", end="", flush=True)
         finally:
             if vr:
                 vr.cerrar()
             registro.cerrar()
+            # ALVR nunca contesta al cierre y, con el visor transmitiendo, se esperaría para siempre
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ws.close(), 1)
 
 
 async def principal(a):
     print("Telemetría de Aikest. Déjala abierta y juega; Ctrl+C para salir.\nEsperando a SteamVR con ALVR…")
-    aviso = ""
+    aviso, equipo = "", await asyncio.to_thread(Equipo)
     async with aiohttp.ClientSession() as http:
         while True:
             try:
-                await escuchar(http, a)
+                await escuchar(http, a, equipo)
                 print("\nALVR se ha cerrado. Esperando a que vuelva…")
             except aiohttp.ClientError:
                 pass
@@ -627,13 +657,24 @@ async def principal(a):
                 if str(x) != aviso:
                     aviso = str(x)
                     print(f"\nError: {aviso}")
+            except Exception:  # un dato inesperado no puede dejar sin panel toda la partida
+                if (x := traceback.format_exc()) != aviso:
+                    aviso = x
+                    print(f"\nError inesperado, se reintenta:\n{x}")
             if a.una_vez:
                 return
             await asyncio.sleep(2)
 
 
+def vigilar_padre(k32, pid):
+    k32.OpenProcess.restype, k32.WaitForSingleObject.argtypes = c.c_void_p, [c.c_void_p, c.c_uint32]
+    if h := k32.OpenProcess(0x100000, False, pid):  # solo esperar a que termine
+        k32.WaitForSingleObject(h, 0xffffffff)
+    _thread.interrupt_main()  # como Ctrl+C: guarda el registro y quita el panel
+
+
 if __name__ == "__main__":
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sitio", choices=("izquierda", "derecha", "cabeza"), default="izquierda")
     p.add_argument("--ancho", type=float, default=.18, help="ancho del panel en metros")
@@ -643,14 +684,25 @@ if __name__ == "__main__":
     p.add_argument("--sin-vr", action="store_true", help="solo consola y registro")
     p.add_argument("--foto", help="guarda el panel como imagen (pruebas)")
     p.add_argument("--una-vez", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--padre", type=int, help=argparse.SUPPRESS)  # proceso de Aikest: al cerrarse, se cierra también el panel
     a = p.parse_args()
     # Dos a la vez se pelearían por el panel y por el registro
     k32 = c.WinDLL("kernel32", use_last_error=True)
     k32.CreateMutexW.restype = c.c_void_p
-    cerrojo = k32.CreateMutexW(None, False, f"mivrchatlink-telemetria-{a.puerto}")
-    if c.get_last_error() == 183:
+    k32.CloseHandle.argtypes = [c.c_void_p]
+    for _ in range(20 if a.padre else 1):  # al reabrir Aikest enseguida, el anterior tarda un poco en salir
+        cerrojo = k32.CreateMutexW(None, False, f"mivrchatlink-telemetria-{a.puerto}")
+        if c.get_last_error() != 183:
+            break
+        k32.CloseHandle(cerrojo)
+        time.sleep(.5)
+    else:
         print("La telemetría ya está abierta en otra ventana.")
-        sys.exit(1)
+        sys.exit(3)  # Telemetria.bat no deja esta ventana abierta
+    k32.GetCurrentProcess.restype, k32.SetPriorityClass.argtypes = c.c_void_p, [c.c_void_p, c.c_uint32]
+    k32.SetPriorityClass(k32.GetCurrentProcess(), 0x4000)  # por debajo de lo normal: primero, el juego
+    if a.padre:
+        threading.Thread(target=vigilar_padre, args=(k32, a.padre), daemon=True).start()
     try:
         asyncio.run(principal(a))
     except KeyboardInterrupt:

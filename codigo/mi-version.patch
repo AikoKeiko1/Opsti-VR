@@ -1,3 +1,15 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 6f95f24..80509d9 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -427,6 +427,7 @@ dependencies = [
+  "alvr_filesystem",
+  "alvr_packets",
+  "alvr_session",
++ "alvr_sockets",
+  "cpal",
+  "dirs",
+  "encoding_rs_io",
 diff --git a/alvr/client_core/src/c_api.rs b/alvr/client_core/src/c_api.rs
 index b69f7e9..a3d826c 100644
 --- a/alvr/client_core/src/c_api.rs
@@ -11,10 +23,10 @@ index b69f7e9..a3d826c 100644
      )));
  }
 diff --git a/alvr/client_core/src/connection.rs b/alvr/client_core/src/connection.rs
-index 357bd43..f44ce30 100644
+index 357bd43..c29cf7b 100644
 --- a/alvr/client_core/src/connection.rs
 +++ b/alvr/client_core/src/connection.rs
-@@ -37,23 +37,23 @@ use crate::audio;
+@@ -37,28 +37,33 @@ use crate::audio;
  use alvr_audio as audio;
  
  const INITIAL_MESSAGE: &str = concat!(
@@ -28,7 +40,8 @@ index 357bd43..f44ce30 100644
 -const NETWORK_UNREACHABLE_MESSAGE: &str = "Cannot connect to the streamer.\nNetwork error.";
 -const SUCCESS_CONNECT_MESSAGE: &str = "Successful connection!\nPlease wait...";
 -const LOCAL_TRY_MESSAGE: &str = "Trying to connect to localhost...";
-+const NETWORK_UNREACHABLE_MESSAGE: &str = "No hay conexión con el PC\nComprueba que el visor está en la misma red que el PC.";
++const NETWORK_UNREACHABLE_MESSAGE: &str =
++    "No hay conexión con el PC\nComprueba que el visor está en la misma red que el PC.";
 +const SUCCESS_CONNECT_MESSAGE: &str = "¡PC encontrado!\nConectando, espera un momento…";
 +const LOCAL_TRY_MESSAGE: &str = "Buscando tu PC…\nProbando la conexión directa.";
  // const INCOMPATIBLE_VERSIONS_MESSAGE: &str = concat!(
@@ -42,26 +55,36 @@ index 357bd43..f44ce30 100644
 -const SERVER_DISCONNECTED_MESSAGE: &str = "The streamer has disconnected.";
 -const CONNECTION_TIMEOUT_MESSAGE: &str = "Connection timeout.";
 +const STREAM_STARTING_MESSAGE: &str = "Todo listo\nLa imagen aparecerá enseguida…";
-+const SERVER_RESTART_MESSAGE: &str = "SteamVR se está reiniciando\nEspera un momento, volverá solo.";
-+const SERVER_DISCONNECTED_MESSAGE: &str = "El PC se ha desconectado\nSi has cerrado SteamVR, vuelve a iniciarlo.";
++const SERVER_RESTART_MESSAGE: &str =
++    "SteamVR se está reiniciando\nEspera un momento, volverá solo.";
++const SERVER_DISCONNECTED_MESSAGE: &str =
++    "El PC se ha desconectado\nSi has cerrado SteamVR, vuelve a iniciarlo.";
 +const CONNECTION_TIMEOUT_MESSAGE: &str = "Se ha perdido la conexión\nVolviendo a intentarlo…";
  
  const DISCOVERY_RETRY_PAUSE: Duration = Duration::from_millis(500);
  const RETRY_CONNECT_MIN_INTERVAL: Duration = Duration::from_secs(1);
-@@ -84,10 +84,10 @@ pub struct ConnectionContext {
+ const CONNECTION_RETRY_INTERVAL: Duration = Duration::from_secs(1);
+ const HANDSHAKE_ACTION_TIMEOUT: Duration = Duration::from_secs(2);
++#[cfg(target_os = "android")]
++const CONTROLLER_BATTERY_INTERVAL: Duration = Duration::from_secs(60);
+ const STREAMING_RECV_TIMEOUT: Duration = Duration::from_millis(500);
+ 
+ const MAX_UNREAD_PACKETS: usize = 10; // Applies per stream
+@@ -84,10 +89,11 @@ pub struct ConnectionContext {
  
  fn set_hud_message(event_queue: &Mutex<VecDeque<ClientCoreEvent>>, message: &str) {
      let message = format!(
 -        "ALVR v{}\nhostname: {}\nIP: {}\n\n{message}",
 -        *ALVR_VERSION,
-+        "{message}\n\n{}  ·  {}\nBasado en ALVR {}",
++        "{message}\n\n{}  ·  {}\nAikest {}  ·  Basado en ALVR {}",
          Config::load().hostname,
          alvr_system_info::local_ip(),
++        alvr_common::AIKEST_VERSION,
 +        *ALVR_VERSION,
      );
  
      event_queue
-@@ -117,7 +117,7 @@ pub fn connection_lifecycle_loop(
+@@ -117,7 +123,7 @@ pub fn connection_lifecycle_loop(
                  Arc::clone(&lifecycle_state),
                  Arc::clone(&event_queue),
              ) {
@@ -70,7 +93,7 @@ index 357bd43..f44ce30 100644
                  set_hud_message(&event_queue, &message);
                  error!("Connection error: {e}");
              }
-@@ -265,7 +265,10 @@ fn connection_pipeline(
+@@ -265,7 +271,10 @@ fn connection_pipeline(
          }
          _ => {
              info!("Unexpected packet");
@@ -82,11 +105,61 @@ index 357bd43..f44ce30 100644
              return Ok(());
          }
      }
+@@ -494,6 +503,39 @@ fn connection_pipeline(
+         }
+     });
+ 
++    // Aparte: el informe del sistema puede tardar
++    #[cfg(target_os = "android")]
++    thread::spawn({
++        let ctx = Arc::clone(&ctx);
++        move || {
++            let mut deadline = Instant::now();
++            while is_streaming(&ctx) {
++                if Instant::now() > deadline {
++                    let batteries = alvr_system_info::get_controller_batteries();
++                    for (device_id, gauge_value) in
++                        [*alvr_common::HAND_LEFT_ID, *alvr_common::HAND_RIGHT_ID]
++                            .into_iter()
++                            .zip(batteries)
++                    {
++                        if let (Some(gauge_value), Some(sender)) =
++                            (gauge_value, &mut *ctx.control_sender.lock())
++                        {
++                            sender
++                                .send(&ClientControlPacket::Battery(crate::BatteryInfo {
++                                    device_id,
++                                    gauge_value,
++                                    is_plugged: false,
++                                }))
++                                .ok();
++                        }
++                    }
++                    deadline = Instant::now() + CONTROLLER_BATTERY_INTERVAL;
++                }
++                thread::sleep(STREAMING_RECV_TIMEOUT);
++            }
++        }
++    });
++
+     let control_receive_thread = thread::spawn({
+         let ctx = Arc::clone(&ctx);
+         let event_queue = Arc::clone(&event_queue);
 diff --git a/alvr/client_openxr/Cargo.toml b/alvr/client_openxr/Cargo.toml
-index 152e38d..5c317a1 100644
+index 152e38d..bab3c24 100644
 --- a/alvr/client_openxr/Cargo.toml
 +++ b/alvr/client_openxr/Cargo.toml
-@@ -82,7 +82,7 @@ authorities = "org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runti
+@@ -65,6 +65,9 @@ name = "android.permission.ACCESS_NETWORK_STATE"
+ name = "android.permission.RECORD_AUDIO"
+ # WAKE_LOCK is needed for proper wifi locking
+ # https://developer.android.com/reference/android/net/wifi/WifiManager.WifiLock
++# Batería de los mandos. No se concede sola: hay que hacerlo una vez por USB
++[[package.metadata.android.uses_permission]]
++name = "android.permission.DUMP"
+ [[package.metadata.android.uses_permission]]
+ name = "android.permission.WAKE_LOCK"
+ [[package.metadata.android.uses_permission]]
+@@ -82,7 +85,7 @@ authorities = "org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runti
  debuggable = false
  theme = "@android:style/Theme.Black.NoTitleBar.Fullscreen"
  icon = "@mipmap/ic_launcher"
@@ -1376,6 +1449,20 @@ index a20149e..ddd34a2 100644
 +            true, // the start room hides passthrough
              cfg!(debug_assertions),
          );
+ 
+diff --git a/alvr/common/src/version.rs b/alvr/common/src/version.rs
+index ce5ecd0..367a93e 100644
+--- a/alvr/common/src/version.rs
++++ b/alvr/common/src/version.rs
+@@ -5,6 +5,9 @@ use std::{
+     hash::{Hash, Hasher},
+ };
+ 
++/// La de este programa. La de ALVR no se toca: de ella dependen la conexión y las actualizaciones del visor
++pub const AIKEST_VERSION: &str = "1.0.0";
++
+ pub static ALVR_VERSION: Lazy<Version> =
+     Lazy::new(|| Version::parse(env!("CARGO_PKG_VERSION")).unwrap());
  
 diff --git a/alvr/dashboard/resources/dashboard.ico b/alvr/dashboard/resources/dashboard.ico
 index d8785c0cac26943648e536a04c010e400861b590..4b0e9b2f252d6f83c1d36d574111c09c676c058f 100644
@@ -4532,8 +4619,135 @@ z?JmF&e6<2{HIP!b0O~7LZAf$pOpJK3Hd8_$E0e-2#XvDd(biV%>iS?Y-1?MBF@5uY
 zN~lup9hHvpEA0tLnYKP0g*V!MH*sx)-*unDE7o2UUaC&4{Wch>cKY@yte0mQ{vVlJ
 VP{g22K@<Q0002ovPDHLkV1k7II0OIy
 
+diff --git a/alvr/dashboard/src/companions.rs b/alvr/dashboard/src/companions.rs
+new file mode 100644
+index 0000000..3c67e5b
+--- /dev/null
++++ b/alvr/dashboard/src/companions.rs
+@@ -0,0 +1,121 @@
++//! Los otros programas de Aikest: el escritorio en VR y el panel de la muñeca, en carpetas vecinas
++
++use alvr_common::{show_err, warn};
++use alvr_packets::FirewallRulesAction;
++use std::{
++    env,
++    ffi::OsStr,
++    path::{Path, PathBuf},
++};
++use sysinfo::System;
++
++/// La carpeta de Aikest: justo encima de la del programa, o algo más arriba si se ha compilado aquí
++fn root(exe: &Path) -> Option<PathBuf> {
++    exe.ancestors()
++        .skip(2)
++        .take(3)
++        .find(|dir| dir.join("escritorio-vr").is_dir())
++        .map(Path::to_owned)
++}
++
++fn wants_panel(telemetry: &Path) -> bool {
++    !telemetry.join("sin-panel").exists()
++        && (telemetry.join("con-panel").exists() || telemetry.join("registros").is_dir())
++}
++
++/// Sin ventana: lo que dirían queda en un archivo junto a ellos, y se cierran solos cuando se cierra Aikest
++#[cfg(windows)]
++fn start_hidden(program: &Path, log_name: &str) {
++    use std::{
++        fs::File,
++        os::windows::process::CommandExt,
++        process::{self, Command, Stdio},
++    };
++    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
++
++    let Some(dir) = program.parent() else { return };
++    let log = || File::options().append(true).open(dir.join(log_name));
++    let output = || log().map_or_else(|_| Stdio::null(), Stdio::from);
++    File::create(dir.join(log_name)).ok(); // solo la última vez: que no crezca
++
++    if let Err(e) = Command::new(program)
++        .args(["--padre", &process::id().to_string()])
++        .current_dir(dir)
++        .stdin(Stdio::null())
++        .stdout(output())
++        .stderr(output())
++        .creation_flags(CREATE_NO_WINDOW)
++        .spawn()
++    {
++        warn!("Cannot start {program:?}: {e}");
++    }
++}
++
++#[cfg(not(windows))]
++fn start_hidden(_: &Path, _: &str) {}
++
++/// Si ya estaban abiertos, ellos mismos se dan cuenta y no se duplican
++pub fn start() {
++    if System::new_all()
++        .processes_by_name(OsStr::new("VirtualDesktop.Streamer.exe"))
++        .next()
++        .is_some()
++    {
++        alvr_common::show_w(
++            "Virtual Desktop Streamer está abierto y puede chocar con Aikest. Ciérralo desde su icono, junto al reloj.",
++        );
++    }
++
++    let Some(root) = env::current_exe().ok().and_then(|exe| root(&exe)) else {
++        return;
++    };
++    let desktop = root.join("escritorio-vr").join("Aikest Escritorio.exe");
++    if desktop.exists() {
++        start_hidden(&desktop, "escritorio.log");
++    }
++    let telemetry = root.join("telemetria");
++    if wants_panel(&telemetry) {
++        start_hidden(&telemetry.join("Telemetria.bat"), "telemetria.log");
++    }
++}
++
++/// Lo que Aikest deja fuera de su carpeta. Lo llama el desinstalador
++pub fn uninstall() {
++    let layout = crate::get_filesystem_layout();
++    show_err(alvr_server_io::driver_registration(
++        &[layout.openvr_driver_root_dir.clone()],
++        false,
++    ));
++    if let Err(code) = alvr_server_io::firewall_rules(FirewallRulesAction::Remove, &layout) {
++        warn!("Firewall rules not removed: {code}");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::fs;
++
++    #[test]
++    fn finds_the_folder_and_respects_the_panel_choice() {
++        let base = env::temp_dir().join(format!("aikest-prueba-{}", std::process::id()));
++        fs::create_dir_all(base.join("escritorio-vr")).unwrap();
++        let telemetry = base.join("telemetria");
++        fs::create_dir_all(&telemetry).unwrap();
++
++        assert_eq!(root(&base.join("alvr/Aikest.exe")), Some(base.clone()));
++        assert_eq!(
++            root(&base.join("ALVR/build/alvr_streamer_windows/Aikest.exe")),
++            Some(base.clone())
++        );
++        assert_eq!(root(&base.join("a/b/c/d/Aikest.exe")), None);
++
++        assert!(!wants_panel(&telemetry), "sin preguntar no se abre");
++        fs::write(telemetry.join("con-panel"), "").unwrap();
++        assert!(wants_panel(&telemetry));
++        fs::write(telemetry.join("sin-panel"), "").unwrap();
++        assert!(!wants_panel(&telemetry));
++
++        fs::remove_dir_all(base).unwrap();
++    }
++}
 diff --git a/alvr/dashboard/src/dashboard/components/about.rs b/alvr/dashboard/src/dashboard/components/about.rs
-index 55dc1b0..aeb8058 100644
+index 55dc1b0..26ff3df 100644
 --- a/alvr/dashboard/src/dashboard/components/about.rs
 +++ b/alvr/dashboard/src/dashboard/components/about.rs
 @@ -1,22 +1,27 @@
@@ -4555,7 +4769,7 @@ index 55dc1b0..aeb8058 100644
      ui.hyperlink_to(
 -        "Latest release",
 -        "https://github.com/alvr-org/ALVR/releases/latest",
-+        "Descargas y ayuda de Aikest",
++        "Buscar versión nueva y ayuda de Aikest",
 +        "https://github.com/AikoKeiko1/Opsti-VR",
      );
 +    ui.hyperlink_to("Proyecto ALVR", "https://github.com/alvr-org/ALVR");
@@ -4605,7 +4819,7 @@ index fbacc4f..9afe72f 100644
          }
      });
 diff --git a/alvr/dashboard/src/dashboard/components/devices.rs b/alvr/dashboard/src/dashboard/components/devices.rs
-index 340152d..7f18a37 100644
+index 340152d..303615d 100644
 --- a/alvr/dashboard/src/dashboard/components/devices.rs
 +++ b/alvr/dashboard/src/dashboard/components/devices.rs
 @@ -1,4 +1,5 @@
@@ -4614,7 +4828,7 @@ index 340152d..7f18a37 100644
  use alvr_common::ConnectionState;
  use alvr_gui_common::theme::{self, log_colors};
  use alvr_packets::ClientListAction;
-@@ -58,24 +59,25 @@ impl DevicesTab {
+@@ -58,25 +59,26 @@ impl DevicesTab {
  
          if !connected_to_server {
              Frame::group(ui.style())
@@ -4642,10 +4856,12 @@ index 340152d..7f18a37 100644
                          #[cfg(not(target_arch = "wasm32"))]
                          ui.with_layout(Layout::right_to_left(eframe::emath::Align::Center), |ui| {
 -                            if ui.button("Launch SteamVR").clicked() {
+-                                crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
 +                            if ui.button(t("Launch SteamVR")).clicked() {
-                                 crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
++                                crate::steamvr_launcher::launch_in_background();
                              }
                          });
+                     })
 @@ -121,7 +123,7 @@ impl DevicesTab {
          });
  
@@ -4862,8 +5078,145 @@ index 7ef99e9..92e96f4 100644
                  let log_dir = crate::get_filesystem_layout().log_dir;
                  ui.ctx().open_url(OpenUrl::same_tab(format!(
                      "file://{}",
+diff --git a/alvr/dashboard/src/dashboard/components/new_version_popup.rs b/alvr/dashboard/src/dashboard/components/new_version_popup.rs
+index 343b4d8..4ae6ba6 100644
+--- a/alvr/dashboard/src/dashboard/components/new_version_popup.rs
++++ b/alvr/dashboard/src/dashboard/components/new_version_popup.rs
+@@ -1,8 +1,6 @@
+-use std::{path::PathBuf, process::Command};
+-
+ use alvr_gui_common::ModalButton;
+ use alvr_packets::{PathValuePair, ServerRequest};
+-use eframe::egui::{self, Context, OpenUrl, Ui};
++use eframe::egui::{Context, Ui};
+ 
+ pub enum CloseAction {
+     Close,
+@@ -11,98 +9,41 @@ pub enum CloseAction {
+ 
+ pub struct NewVersionPopup {
+     version: String,
+-    message: String,
+-    launcher_path: Option<PathBuf>,
+ }
+ 
+ impl NewVersionPopup {
+-    pub fn new(version: String, message: String) -> Self {
+-        let mut launcher_path = None;
+-
+-        let layout = crate::get_filesystem_layout();
+-        if let Some(path) = layout.launcher_exe() {
+-            if path.exists() {
+-                launcher_path = Some(path);
+-            }
+-        }
+-
+-        Self {
+-            version,
+-            message,
+-            launcher_path,
+-        }
++    pub fn new(version: String) -> Self {
++        Self { version }
+     }
+ 
+-    pub fn ui(&self, context: &Context, shutdown_alvr_cb: impl Fn()) -> Option<CloseAction> {
+-        let no_remind_button =
+-            ModalButton::Custom("Don't remind me again for this version".to_string());
++    pub fn ui(&self, context: &Context) -> Option<CloseAction> {
++        let no_remind_button = ModalButton::Custom("No avisar más de esta versión".to_string());
+ 
+-        let result = alvr_gui_common::modal(
++        let button = alvr_gui_common::modal(
+             context,
+-            "New ALVR version available",
++            "Hay una versión nueva de Aikest",
+             Some(|ui: &mut Ui| {
+-                ui.horizontal(|ui| {
+-                    ui.add_space(10.0);
+-
+-                    ui.vertical(|ui| {
+-                        ui.heading(format!("ALVR v{}", self.version));
+-
+-                        ui.horizontal(|ui| {
+-                            ui.spacing_mut().item_spacing.x = 5.0;
+-                            ui.style_mut().spacing.button_padding = egui::vec2(10.0, 4.0);
+-
+-                            ui.heading("You can download this version using the launcher:");
+-
+-                            if let Some(path) = &self.launcher_path {
+-                                if ui.button("Open Launcher").clicked()
+-                                    && Command::new(path).spawn().is_ok()
+-                                {
+-                                    shutdown_alvr_cb();
+-                                }
+-                            } else if ui.button("Download Launcher").clicked() {
+-                                let base_url =
+-                                    "https://github.com/alvr-org/ALVR/releases/latest/download/";
+-                                let file = if cfg!(windows) {
+-                                    "alvr_launcher_windows.zip"
+-                                } else {
+-                                    "alvr_launcher_linux.tar.gz"
+-                                };
+-
+-                                context.open_url(OpenUrl::new_tab(format!("{base_url}{file}")));
+-                            }
+-                        });
+-
+-                        ui.add_space(10.0);
+-
+-                        ui.label(&self.message);
+-                        ui.hyperlink_to(
+-                            "Releases page",
+-                            "https://github.com/alvr-org/ALVR/releases",
+-                        );
+-                    });
+-
+-                    ui.add_space(10.0);
++                ui.vertical_centered(|ui| {
++                    ui.heading(format!("Aikest {}", self.version));
++                    ui.hyperlink_to(
++                        "Descargarla y ver cómo se actualiza",
++                        "https://github.com/AikoKeiko1/Opsti-VR",
++                    );
+                 });
+             }),
+             &[no_remind_button.clone(), ModalButton::Close],
+             Some(490.0),
+-        );
+-
+-        if let Some(button) = result {
+-            if button == no_remind_button {
+-                return Some(CloseAction::CloseWithRequest(ServerRequest::SetValues(
+-                    vec![PathValuePair {
+-                        path: alvr_packets::parse_path(
+-                            "session_settings.extra.new_version_popup.content.hide_while_version",
+-                        ),
+-                        value: serde_json::Value::String(self.version.clone()),
+-                    }],
+-                )));
+-            } else {
+-                return Some(CloseAction::Close);
+-            }
+-        }
+-
+-        None
++        )?;
++
++        Some(if button == no_remind_button {
++            CloseAction::CloseWithRequest(ServerRequest::SetValues(vec![PathValuePair {
++                path: alvr_packets::parse_path(
++                    "session_settings.extra.new_version_popup.content.hide_while_version",
++                ),
++                value: serde_json::Value::String(self.version.clone()),
++            }]))
++        } else {
++            CloseAction::Close
++        })
+     }
+ }
 diff --git a/alvr/dashboard/src/dashboard/components/notifications.rs b/alvr/dashboard/src/dashboard/components/notifications.rs
-index 9952c6e..d7c5d0b 100644
+index 9952c6e..41354e8 100644
 --- a/alvr/dashboard/src/dashboard/components/notifications.rs
 +++ b/alvr/dashboard/src/dashboard/components/notifications.rs
 @@ -1,3 +1,4 @@
@@ -4871,8 +5224,12 @@ index 9952c6e..d7c5d0b 100644
  use alvr_common::{LogEntry, LogSeverity};
  use alvr_gui_common::theme::{self, log_colors};
  use alvr_session::Settings;
-@@ -17,35 +18,12 @@ use std::time::Instant;
- const TIMEOUT: Duration = Duration::from_secs(5);
+@@ -14,38 +15,15 @@ use instant::Instant;
+ #[cfg(not(target_arch = "wasm32"))]
+ use std::time::Instant;
+ 
+-const TIMEOUT: Duration = Duration::from_secs(5);
++const TIMEOUT: Duration = Duration::from_secs(8);
  const NO_NOTIFICATIONS_MESSAGE: &str = "No new notifications";
  const NOTIFICATION_TIPS: &[&str] = &[
 -    // The following tips are ordered roughtly in the order settings appear
@@ -5492,7 +5849,7 @@ index 250afb9..678f8ac 100644
 +    }
 +}
 diff --git a/alvr/dashboard/src/dashboard/components/settings_controls/presets/higher_order_choice.rs b/alvr/dashboard/src/dashboard/components/settings_controls/presets/higher_order_choice.rs
-index c4eebfb..fccddae 100644
+index c4eebfb..7778896 100644
 --- a/alvr/dashboard/src/dashboard/components/settings_controls/presets/higher_order_choice.rs
 +++ b/alvr/dashboard/src/dashboard/components/settings_controls/presets/higher_order_choice.rs
 @@ -1,3 +1,4 @@
@@ -5522,7 +5879,19 @@ index c4eebfb..fccddae 100644
      pub fn ui(&mut self, ui: &mut Ui) -> Vec<PathValuePair> {
          let mut response = None;
  
-@@ -154,10 +159,7 @@ impl Control {
+@@ -145,6 +150,11 @@ impl Control {
+             ui.add_space(INDENTATION_STEP);
+             ui.label(&self.name);
+ 
++            let selected = self.preset_json["variant"].as_str().unwrap_or_default();
++            if !self.modifiers.contains_key(selected) {
++                ui.weak(t("Custom"));
++            }
++
+             if let Some(string) = &self.help {
+                 if ui.colored_label(INFO_LIGHT, "❓").hovered() {
+                     alvr_gui_common::tooltip(ui, &format!("{}_help_tooltip", self.name), string);
+@@ -154,10 +164,7 @@ impl Control {
                  alvr_gui_common::tooltip(
                      ui,
                      "steamvr_restart_tooltip",
@@ -5534,7 +5903,7 @@ index c4eebfb..fccddae 100644
                  );
              }
  
-@@ -166,7 +168,7 @@ impl Control {
+@@ -166,7 +173,7 @@ impl Control {
                  alvr_gui_common::tooltip(
                      ui,
                      "real_time_tooltip",
@@ -5660,7 +6029,7 @@ index 1519a90..e9f262a 100644
                      session_fragment["content"].as_array_mut().unwrap().clone();
                  session_content.push(session_fragment["element"].clone());
 diff --git a/alvr/dashboard/src/dashboard/components/setup_wizard.rs b/alvr/dashboard/src/dashboard/components/setup_wizard.rs
-index 37ec643..a754316 100644
+index 37ec643..73e1946 100644
 --- a/alvr/dashboard/src/dashboard/components/setup_wizard.rs
 +++ b/alvr/dashboard/src/dashboard/components/setup_wizard.rs
 @@ -1,3 +1,5 @@
@@ -5742,7 +6111,7 @@ index 37ec643..a754316 100644
                  "Software requirements",
                  if cfg!(windows) {
 -                    r"To stream the headset microphone on Windows you need to install Virtual Audio Cable, VB-Cable, Voicemeeter"
-+                    "Para que VRChat reciba el micrófono del visor hace falta un cable de audio virtual, como Virtual Audio Cable, VB-Cable o Voicemeeter. Luego actívalo en Ajustes > Rápidos."
++                    "Para que VRChat reciba el micrófono del visor hace falta un cable de audio virtual, como Virtual Audio Cable, VB-Cable o Voicemeeter. Luego actívalo en Ajustes > Rápidos. Hasta entonces, nadie te oirá en VRChat."
                  } else if cfg!(target_os = "linux") {
                      r"You need the PipeWire (0.3.49+ version) audio system to be able to stream audio and use microphone."
                  } else {
@@ -5828,7 +6197,7 @@ index 37ec643..a754316 100644
                  {
                      self.page = index_to_page(self.page as usize - 1);
 diff --git a/alvr/dashboard/src/dashboard/components/statistics.rs b/alvr/dashboard/src/dashboard/components/statistics.rs
-index 1506cc1..74b354d 100644
+index 1506cc1..12a0ed0 100644
 --- a/alvr/dashboard/src/dashboard/components/statistics.rs
 +++ b/alvr/dashboard/src/dashboard/components/statistics.rs
 @@ -1,4 +1,5 @@
@@ -5846,7 +6215,7 @@ index 1506cc1..74b354d 100644
  
  const GRAPH_HISTORY_SIZE: usize = 1000;
  const UPPER_QUANTILE: f64 = 0.90;
-+const REPAINT_INTERVAL: Duration = Duration::from_millis(50);
++const REPAINT_INTERVAL: Duration = Duration::from_millis(250);
  
  fn draw_lines(painter: &Painter, points: Vec<Pos2>, color: Color32) {
      painter.add(Shape::line(points, Stroke::new(1.0, color)));
@@ -6003,10 +6372,10 @@ index 1506cc1..74b354d 100644
              ));
          });
 diff --git a/alvr/dashboard/src/dashboard/mod.rs b/alvr/dashboard/src/dashboard/mod.rs
-index 3e13f50..5788f81 100644
+index 3e13f50..4d749f5 100644
 --- a/alvr/dashboard/src/dashboard/mod.rs
 +++ b/alvr/dashboard/src/dashboard/mod.rs
-@@ -1,8 +1,11 @@
+@@ -1,13 +1,16 @@
 +use crate::es::t;
  mod components;
 +mod pending_restart;
@@ -6018,16 +6387,24 @@ index 3e13f50..5788f81 100644
  use crate::{
      dashboard::components::{CloseAction, NewVersionPopup, StatisticsTab},
      DataSources,
-@@ -33,7 +36,7 @@ pub struct Dashboard {
+ };
+-use alvr_common::parking_lot::{Condvar, Mutex};
++use alvr_common::parking_lot::Mutex;
+ use alvr_events::EventType;
+ use alvr_gui_common::theme;
+ use alvr_packets::{PathValuePair, ServerRequest};
+@@ -31,9 +34,8 @@ pub struct Dashboard {
+     data_sources: DataSources,
+     just_opened: bool,
      server_restarting: Arc<Mutex<bool>>,
-     server_restarting_condvar: Arc<Condvar>,
+-    server_restarting_condvar: Arc<Condvar>,
      selected_tab: Tab,
 -    tab_labels: BTreeMap<Tab, &'static str>,
 +    tab_labels: BTreeMap<Tab, String>,
      connections_tab: DevicesTab,
      statistics_tab: StatisticsTab,
      settings_tab: SettingsTab,
-@@ -45,6 +48,9 @@ pub struct Dashboard {
+@@ -45,6 +47,9 @@ pub struct Dashboard {
      new_version_popup: Option<components::NewVersionPopup>,
      setup_wizard_open: bool,
      session: Option<SessionConfig>,
@@ -6037,7 +6414,7 @@ index 3e13f50..5788f81 100644
  }
  
  impl Dashboard {
-@@ -53,6 +59,26 @@ impl Dashboard {
+@@ -53,21 +58,40 @@ impl Dashboard {
  
          data_sources.request(ServerRequest::GetSession);
  
@@ -6064,8 +6441,8 @@ index 3e13f50..5788f81 100644
          Self {
              data_sources,
              just_opened: true,
-@@ -60,14 +86,14 @@ impl Dashboard {
-             server_restarting_condvar: Arc::new(Condvar::new()),
+             server_restarting: Arc::new(Mutex::new(false)),
+-            server_restarting_condvar: Arc::new(Condvar::new()),
              selected_tab: Tab::Devices,
              tab_labels: [
 -                (Tab::Devices, "🔌  Devices"),
@@ -6086,7 +6463,7 @@ index 3e13f50..5788f81 100644
              ]
              .into_iter()
              .collect(),
-@@ -81,12 +107,16 @@ impl Dashboard {
+@@ -81,32 +105,28 @@ impl Dashboard {
              setup_wizard: SetupWizard::new(),
              setup_wizard_open: false,
              session: None,
@@ -6097,14 +6474,37 @@ index 3e13f50..5788f81 100644
          }
      }
  
-     // This call may block
+-    // This call may block
 -    fn restart_steamvr(&self, requests: &mut Vec<ServerRequest>) {
+-        requests.push(ServerRequest::RestartSteamvr);
+-
+-        let mut server_restarting_lock = self.server_restarting.lock();
+-
+-        if *server_restarting_lock {
+-            self.server_restarting_condvar
+-                .wait(&mut server_restarting_lock);
 +    fn restart_steamvr(&mut self, requests: &mut Vec<ServerRequest>) {
-+        self.pending_restart.reset();
-         requests.push(ServerRequest::RestartSteamvr);
++        if std::mem::replace(&mut *self.server_restarting.lock(), true) {
++            return;
+         }
  
-         let mut server_restarting_lock = self.server_restarting.lock();
-@@ -135,6 +165,7 @@ impl eframe::App for Dashboard {
+-        *server_restarting_lock = true;
++        self.pending_restart.reset();
++        requests.push(ServerRequest::RestartSteamvr);
+ 
+         #[cfg(not(target_arch = "wasm32"))]
+         std::thread::spawn({
+             let server_restarting = Arc::clone(&self.server_restarting);
+-            let condvar = Arc::clone(&self.server_restarting_condvar);
+             move || {
+                 crate::steamvr_launcher::LAUNCHER.lock().restart_steamvr();
+ 
+                 *server_restarting.lock() = false;
+-                condvar.notify_one();
+             }
+         });
+     }
+@@ -135,6 +155,7 @@ impl eframe::App for Dashboard {
                  EventType::Session(session) => {
                      let settings = session.to_settings();
  
@@ -6112,7 +6512,18 @@ index 3e13f50..5788f81 100644
                      self.connections_tab.update_client_list(&session);
                      self.settings_tab.update_session(&session.session_settings);
                      self.logs_tab.update_settings(&settings);
-@@ -165,12 +196,19 @@ impl eframe::App for Dashboard {
+@@ -155,8 +176,8 @@ impl eframe::App for Dashboard {
+                 EventType::Adb(adb_event) => self
+                     .connections_tab
+                     .update_adb_download_progress(adb_event.download_progress),
+-                EventType::NewVersionFound { version, message } => {
+-                    self.new_version_popup = Some(NewVersionPopup::new(version, message));
++                EventType::NewVersionFound { version, .. } => {
++                    self.new_version_popup = Some(NewVersionPopup::new(version));
+                 }
+                 EventType::DebugGroup { .. }
+                 | EventType::Tracking(_)
+@@ -165,15 +186,27 @@ impl eframe::App for Dashboard {
              }
          }
  
@@ -6129,30 +6540,37 @@ index 3e13f50..5788f81 100644
                      ui.add_space(100.0);
 -                    ui.heading(RichText::new("SteamVR is restarting").size(30.0));
 +                    ui.heading(RichText::new(t("SteamVR is restarting")).size(30.0));
-+                    ui.label("Es normal tras cambiar de perfil o de visor. No cierres esta ventana y espera a que SteamVR vuelva antes de abrir VRChat.");
++                    ui.label("Es normal tras cambiar de perfil o de visor. No cierres esta ventana y espera a que SteamVR vuelva antes de abrir VRChat. Steam puede tardar hasta medio minuto.");
                  });
              });
  
-@@ -186,6 +224,18 @@ impl eframe::App for Dashboard {
++            // Sin esto SteamVR no recibe el aviso de cerrarse y hay que matarlo
++            for request in requests {
++                self.data_sources.request(request);
++            }
++
+             return;
+         }
+ 
+@@ -186,6 +219,17 @@ impl eframe::App for Dashboard {
                          SetupWizardRequest::ServerRequest(request) => {
                              requests.push(request);
                          }
 +                        SetupWizardRequest::ResetSettings => {
 +                            if let Some(session) = &self.session {
-+                                let mut new_session = SessionConfig {
-+                                    client_connections: session.client_connections.clone(),
-+                                    openvr_config: session.openvr_config.clone(),
-+                                    ..Default::default()
-+                                };
-+                                new_session.session_settings.audio =
-+                                    session.session_settings.audio.clone();
-+                                requests.push(ServerRequest::UpdateSession(Box::new(new_session)));
++                                let mut settings = SessionConfig::default().session_settings;
++                                settings.audio = session.session_settings.audio.clone();
++                                // Como un cambio más: así se reenvía si SteamVR no contesta
++                                requests.push(ServerRequest::SetValues(vec![PathValuePair {
++                                    path: alvr_packets::parse_path("session_settings"),
++                                    value: serde_json::to_value(settings).unwrap(),
++                                }]));
 +                            }
 +                        }
                          SetupWizardRequest::Close { finished } => {
                              if finished {
                                  requests.push(ServerRequest::SetValues(vec![PathValuePair {
-@@ -207,20 +257,22 @@ impl eframe::App for Dashboard {
+@@ -207,20 +251,22 @@ impl eframe::App for Dashboard {
                  .frame(
                      Frame::new()
                          .fill(theme::LIGHTER_BG)
@@ -6179,7 +6597,7 @@ index 3e13f50..5788f81 100644
                          }
                      });
  
-@@ -231,10 +283,18 @@ impl eframe::App for Dashboard {
+@@ -231,11 +277,19 @@ impl eframe::App for Dashboard {
                              ui.add_space(5.0);
  
                              if connected_to_server {
@@ -6188,6 +6606,7 @@ index 3e13f50..5788f81 100644
                                      self.restart_steamvr(&mut requests);
                                  }
 -                            } else if ui.button("Launch SteamVR").clicked() {
+-                                crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
 +                            } else if ui
 +                                .add(
 +                                    egui::Button::new(
@@ -6197,10 +6616,11 @@ index 3e13f50..5788f81 100644
 +                                )
 +                                .clicked()
 +                            {
-                                 crate::steamvr_launcher::LAUNCHER.lock().launch_steamvr();
++                                crate::steamvr_launcher::launch_in_background();
                              }
  
-@@ -244,13 +304,13 @@ impl eframe::App for Dashboard {
+                             ui.horizontal(|ui| {
+@@ -244,13 +298,13 @@ impl eframe::App for Dashboard {
                                  ui.add_space(-10.0);
                                  if connected_to_server {
                                      ui.label(
@@ -6216,7 +6636,7 @@ index 3e13f50..5788f81 100644
                                              .color(theme::KO_RED)
                                              .size(13.0),
                                      );
-@@ -260,11 +320,34 @@ impl eframe::App for Dashboard {
+@@ -260,11 +314,34 @@ impl eframe::App for Dashboard {
                      )
                  });
  
@@ -6252,7 +6672,7 @@ index 3e13f50..5788f81 100644
                          match self.selected_tab {
                              Tab::Devices => {
                                  requests.extend(self.connections_tab.ui(ui, connected_to_server));
-@@ -282,7 +365,8 @@ impl eframe::App for Dashboard {
+@@ -282,7 +359,8 @@ impl eframe::App for Dashboard {
                                  for request in self.installation_tab.ui(ui) {
                                      match request {
                                          components::InstallationTabRequest::OpenSetupWizard => {
@@ -6262,6 +6682,15 @@ index 3e13f50..5788f81 100644
                                          }
                                          components::InstallationTabRequest::ServerRequest(
                                              request,
+@@ -313,7 +391,7 @@ impl eframe::App for Dashboard {
+         };
+ 
+         if let Some(popup) = &self.new_version_popup {
+-            if let Some(action) = popup.ui(context, shutdown_alvr) {
++            if let Some(action) = popup.ui(context) {
+                 if let CloseAction::CloseWithRequest(request) = action {
+                     requests.push(request);
+                 }
 diff --git a/alvr/dashboard/src/dashboard/pending_restart.rs b/alvr/dashboard/src/dashboard/pending_restart.rs
 new file mode 100644
 index 0000000..4893ee0
@@ -6445,10 +6874,19 @@ index 0000000..4893ee0
 +    }
 +}
 diff --git a/alvr/dashboard/src/data_sources.rs b/alvr/dashboard/src/data_sources.rs
-index 6f13f21..3356408 100644
+index 6f13f21..4108d9e 100644
 --- a/alvr/dashboard/src/data_sources.rs
 +++ b/alvr/dashboard/src/data_sources.rs
-@@ -9,6 +9,7 @@ use alvr_packets::ServerRequest;
+@@ -1,14 +1,12 @@
+ use alvr_common::{
+-    debug, error, info,
+-    parking_lot::Mutex,
+-    semver::{Version, VersionReq},
+-    warn, RelaxedAtomic, ALVR_VERSION,
++    debug, error, info, parking_lot::Mutex, semver::Version, warn, RelaxedAtomic, ALVR_VERSION,
+ };
+ use alvr_events::{Event, EventType};
+ use alvr_packets::ServerRequest;
  use alvr_server_io::ServerSessionManager;
  use eframe::egui;
  use std::{
@@ -6456,7 +6894,7 @@ index 6f13f21..3356408 100644
      io::ErrorKind,
      net::{SocketAddr, TcpStream},
      str::FromStr,
-@@ -22,7 +23,14 @@ use tungstenite::{
+@@ -22,7 +20,14 @@ use tungstenite::{
  };
  
  const LOCAL_REQUEST_TIMEOUT: Duration = Duration::from_millis(200);
@@ -6471,7 +6909,7 @@ index 6f13f21..3356408 100644
  
  enum SessionSource {
      Local(Box<ServerSessionManager>),
-@@ -94,11 +102,35 @@ fn report_session_local(
+@@ -94,11 +99,35 @@ fn report_session_local(
      sender: &mpsc::Sender<PolledEvent>,
      session_manager: &ServerSessionManager,
  ) {
@@ -6512,10 +6950,94 @@ index 6f13f21..3356408 100644
  }
  
  pub struct PolledEvent {
-@@ -209,25 +241,42 @@ impl DataSources {
+@@ -138,7 +167,7 @@ impl DataSources {
+             let session_source = Arc::clone(&session_source);
+             let events_sender = events_sender.clone();
+             move || {
+-                let version_requirement = {
++                let hidden_version = {
+                     // Best-effort: the check will succeed only when the server is not already running,
+                     // no retries
+                     let SessionSource::Local(session_manager_lock) = &mut *session_source.lock()
+@@ -146,51 +175,39 @@ impl DataSources {
+                         return None;
+                     };
+ 
+-                    let version = &session_manager_lock
++                    session_manager_lock
+                         .settings()
+                         .extra
+                         .new_version_popup
+                         .as_option()?
+-                        .hide_while_version;
+-
+-                    VersionReq::parse(&format!(">{version}")).unwrap()
++                        .hide_while_version
++                        .clone()
+                 };
+ 
+                 let request_agent: ureq::Agent = ureq::Agent::config_builder()
+                     .timeout_global(Some(REMOTE_REQUEST_TIMEOUT))
+                     .build()
+                     .into();
+-                if let Ok(response) = request_agent
+-                    .get("https://api.github.com/repos/alvr-org/ALVR/releases/latest")
++                // «Aikest 0.2.2»
++                let text = request_agent
++                    .get("https://raw.githubusercontent.com/AikoKeiko1/Opsti-VR/main/VERSION.txt")
+                     .call()
++                    .ok()?
++                    .into_body()
++                    .read_to_string()
++                    .ok()?;
++                let version = Version::parse(text.split_whitespace().last()?).ok()?;
++                if version > Version::parse(crate::AIKEST_VERSION).unwrap()
++                    && version.to_string() != hidden_version
+                 {
+-                    let version_data =
+-                        response.into_body().read_json::<serde_json::Value>().ok()?;
+-
+-                    let version_str = version_data
+-                        .get("tag_name")
+-                        .and_then(|v| Some(v.as_str()?.trim_start_matches("v")))?;
+-
+-                    let version = version_str.parse::<Version>().ok();
+-
+-                    if version
+-                        .map(|v| version_requirement.matches(&v))
+-                        .unwrap_or(false)
+-                    {
+-                        let message = version_data
+-                            .get("body")
+-                            .and_then(|v| v.as_str())
+-                            .unwrap_or("Error parsing release body");
+-
+-                        report_event_local(
+-                            &context,
+-                            &events_sender,
+-                            EventType::NewVersionFound {
+-                                version: version_str.to_string(),
+-                                message: message.to_string(),
+-                            },
+-                        );
+-                    }
++                    report_event_local(
++                        &context,
++                        &events_sender,
++                        EventType::NewVersionFound {
++                            version: version.to_string(),
++                            message: "".into(),
++                        },
++                    );
+                 }
+ 
+                 None
+@@ -209,25 +226,53 @@ impl DataSources {
                      .build()
                      .into();
  
+-                while running.value() {
+-                    while let Ok(request) = requests_receiver.try_recv() {
 +                let change_agent: ureq::Agent = ureq::Agent::config_builder()
 +                    .timeout_global(Some(CHANGE_REQUEST_TIMEOUT))
 +                    .build()
@@ -6524,8 +7046,8 @@ index 6f13f21..3356408 100644
 +                let mut local_changes = RecentChanges::default();
 +                let mut failing_since = None;
 +
-                 while running.value() {
--                    while let Ok(request) = requests_receiver.try_recv() {
++                loop {
++                    let closing = !running.value(); // lo último que se ha cambiado también se guarda
 +                    if matches!(*session_source.lock(), SessionSource::Remote) {
 +                        queue.extend(local_changes.take());
 +                    }
@@ -6538,11 +7060,22 @@ index 6f13f21..3356408 100644
                          );
  
 -                        if let SessionSource::Local(session_manager) = &mut *session_source.lock() {
++                        // Siempre desde aquí: SteamVR también puede hacerlo, pero no enseña el resultado
++                        if let ServerRequest::FirewallRules(action) = request {
++                            if alvr_server_io::firewall_rules(action, &filesystem_layout).is_ok() {
++                                info!("Reglas del firewall cambiadas.");
++                            } else {
++                                error!("No se han podido cambiar las reglas del firewall. Acepta el permiso de Windows.");
++                            }
++                            continue;
++                        }
++
 +                        let mut source = session_source.lock();
 +                        if let SessionSource::Local(session_manager) = &mut *source {
 +                            failing_since = None;
                              match request {
-                                 ServerRequest::Log(_) => (),
+-                                ServerRequest::Log(_) => (),
++                                ServerRequest::Log(_) | ServerRequest::FirewallRules(_) => (),
                                  ServerRequest::GetSession => {
                                      report_session_local(&context, &events_sender, session_manager);
                                  }
@@ -6557,7 +7090,7 @@ index 6f13f21..3356408 100644
                                      if let Err(e) = session_manager.set_values(descs) {
                                          error!("Failed to set session value: {e}")
                                      }
-@@ -235,6 +284,10 @@ impl DataSources {
+@@ -235,19 +280,14 @@ impl DataSources {
                                      report_session_local(&context, &events_sender, session_manager);
                                  }
                                  ServerRequest::UpdateClientList { hostname, action } => {
@@ -6568,7 +7101,20 @@ index 6f13f21..3356408 100644
                                      session_manager.update_client_list(hostname, action);
  
                                      report_session_local(&context, &events_sender, session_manager);
-@@ -294,12 +347,46 @@ impl DataSources {
+                                 }
+-                                ServerRequest::FirewallRules(action) => {
+-                                    if alvr_server_io::firewall_rules(action, &filesystem_layout)
+-                                        .is_ok()
+-                                    {
+-                                        info!("Setting firewall rules succeeded!");
+-                                    } else {
+-                                        error!("Setting firewall rules failed!");
+-                                    }
+-                                }
+                                 ServerRequest::RegisterAlvrDriver => {
+                                     let alvr_driver_dir =
+                                         filesystem_layout.openvr_driver_root_dir.clone();
+@@ -294,15 +334,52 @@ impl DataSources {
                                  }
                              }
                          } else {
@@ -6620,7 +7166,13 @@ index 6f13f21..3356408 100644
                          }
                      }
  
-@@ -347,14 +434,19 @@ impl DataSources {
++                    if closing {
++                        break;
++                    }
+                     thread::sleep(Duration::from_millis(100));
+                 }
+             }
+@@ -347,14 +424,19 @@ impl DataSources {
                          match ws.read() {
                              Ok(tungstenite::Message::Text(json_string)) => {
                                  debug!("Server event: {json_string}");
@@ -6642,7 +7194,7 @@ index 6f13f21..3356408 100644
                                  }
                              }
                              Err(e) => {
-@@ -477,3 +569,96 @@ impl Drop for DataSources {
+@@ -477,3 +559,96 @@ impl Drop for DataSources {
          self.ping_thread.take().unwrap().join().ok();
      }
  }
@@ -6741,10 +7293,10 @@ index 6f13f21..3356408 100644
 +}
 diff --git a/alvr/dashboard/src/es.rs b/alvr/dashboard/src/es.rs
 new file mode 100644
-index 0000000..2a358d5
+index 0000000..d06be18
 --- /dev/null
 +++ b/alvr/dashboard/src/es.rs
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,219 @@
 +//! Textos de la interfaz en español. Lo que no esté en la lista se muestra en inglés.
 +
 +pub fn t(text: &str) -> String {
@@ -6945,12 +7497,13 @@ index 0000000..2a358d5
 +        "Packet size" => "Tamaño de paquete",
 +        "Avoid video glitching" => "Evitar fallos de imagen",
 +        "Steamvr launcher" => "Inicio de SteamVR",
++        "Open SteamVR when headset calls" => "Abrir SteamVR cuando el visor busque el PC",
 +        "Open and close SteamVR with dashboard" => "Abrir y cerrar SteamVR con esta app",
 +        "Capture" => "Captura",
 +        "Logging" => "Registro",
 +        "Patches" => "Correcciones",
 +        "Open setup wizard" => "Mostrar el asistente al abrir",
-+        "New version popup" => "Aviso de versión oficial nueva",
++        "New version popup" => "Avisar de versiones nuevas de Aikest",
 +        "Notification level" => "Nivel de avisos",
 +        "Show notification tip" => "Mostrar consejos",
 +        "Custom" => "Personalizado",
@@ -6963,29 +7516,236 @@ index 0000000..2a358d5
 +    }
 +    .into()
 +}
+diff --git a/alvr/dashboard/src/headset_calls.rs b/alvr/dashboard/src/headset_calls.rs
+new file mode 100644
+index 0000000..7bda821
+--- /dev/null
++++ b/alvr/dashboard/src/headset_calls.rs
+@@ -0,0 +1,167 @@
++//! Abre SteamVR cuando un visor de confianza busca el PC. Sin SteamVR no hay nadie más escuchando
++
++use alvr_common::{info, ALVR_NAME};
++use alvr_sockets::{CONTROL_PORT, HANDSHAKE_PACKET_SIZE_BYTES, LOCAL_IP, WIRED_CLIENT_HOSTNAME};
++use std::{
++    ffi::OsStr,
++    net::UdpSocket,
++    thread,
++    time::{Duration, Instant},
++};
++use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
++
++const CHECK_INTERVAL: Duration = Duration::from_secs(1);
++/// Jugando basta con mirar de vez en cuando, siempre antes de que pase `SILENCE`
++const PLAYING_INTERVAL: Duration = Duration::from_secs(4);
++/// El visor llama unas dos veces por segundo. Si calla este tiempo, la próxima es un intento nuevo
++const SILENCE: Duration = Duration::from_secs(10);
++/// SteamVR necesita este mismo puerto: se le deja libre mientras arranca
++const LAUNCH_PAUSE: Duration = Duration::from_secs(40);
++
++/// Al cerrar SteamVR el visor vuelve a llamar enseguida. Sin esto sería imposible dejarlo cerrado
++#[derive(Default)]
++struct Calls {
++    attended: Option<Instant>,
++}
++
++impl Calls {
++    fn attended(&mut self, now: Instant) {
++        self.attended = Some(now);
++    }
++
++    /// Dice si esta llamada es un intento nuevo
++    fn receive(&mut self, now: Instant) -> bool {
++        let new = self
++            .attended
++            .is_none_or(|time| now.duration_since(time) > SILENCE);
++        self.attended = Some(now);
++        new
++    }
++}
++
++/// Nombre del visor, si el mensaje es de una versión compatible
++fn caller(packet: &[u8]) -> Option<&str> {
++    if packet.len() != HANDSHAKE_PACKET_SIZE_BYTES
++        || packet[..ALVR_NAME.len()] != *ALVR_NAME.as_bytes()
++        || packet[16..24] != alvr_common::protocol_id_u64().to_le_bytes()
++    {
++        return None;
++    }
++    Some(
++        std::str::from_utf8(&packet[24..56])
++            .ok()?
++            .trim_end_matches('\0'),
++    )
++}
++
++fn trusted_headset_called(socket: &UdpSocket) -> bool {
++    let mut buffer = [0; HANDSHAKE_PACKET_SIZE_BYTES + 1];
++    let mut trusted = false;
++    // Con tope: nadie puede dejarnos aquí a base de mensajes
++    for _ in 0..100 {
++        match socket.recv_from(&mut buffer) {
++            Ok((size, _)) => {
++                trusted = trusted
++                    || caller(&buffer[..size]).is_some_and(|name| {
++                        // El visor por cable no llama por la red: ese nombre es igual para todos
++                        name != WIRED_CLIENT_HOSTNAME
++                            && crate::data_sources::get_read_only_local_session()
++                                .client_list()
++                                .get(name)
++                                .is_some_and(|client| client.trusted)
++                    });
++            }
++            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
++            Err(_) => (), // mensaje demasiado largo
++        }
++    }
++    trusted
++}
++
++fn enabled() -> bool {
++    crate::data_sources::get_read_only_local_session()
++        .settings()
++        .extra
++        .steamvr_launcher
++        .open_steamvr_when_headset_calls
++}
++
++pub fn listen_in_background() {
++    thread::spawn(|| {
++        let mut system = System::new();
++        let mut calls = Calls::default();
++        let mut socket = None;
++
++        loop {
++            thread::sleep(CHECK_INTERVAL);
++
++            system.refresh_processes_specifics(
++                ProcessesToUpdate::All,
++                true,
++                ProcessRefreshKind::nothing(),
++            );
++            let steamvr_running = system
++                .processes_by_name(OsStr::new(&alvr_filesystem::exec_fname("vrserver")))
++                .next()
++                .is_some();
++            if steamvr_running {
++                socket = None;
++                calls.attended(Instant::now());
++                thread::sleep(PLAYING_INTERVAL);
++                continue;
++            }
++
++            if socket.is_none() && enabled() {
++                socket = UdpSocket::bind((LOCAL_IP, CONTROL_PORT)).ok();
++                if let Some(socket) = &socket {
++                    socket.set_nonblocking(true).ok();
++                }
++            }
++
++            if socket.as_ref().is_some_and(trusted_headset_called)
++                && calls.receive(Instant::now())
++                && enabled()
++            {
++                info!("El visor busca el PC: abriendo SteamVR.");
++                socket = None;
++                crate::steamvr_launcher::launch_in_background();
++                thread::sleep(LAUNCH_PAUSE);
++                // Si ya lo has cerrado, el visor sigue llamando y no es un intento nuevo
++                calls.attended(Instant::now());
++            }
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn closing_steamvr_is_respected() {
++        let start = Instant::now();
++        let at = |seconds| start + Duration::from_secs(seconds);
++
++        let mut calls = Calls::default();
++        assert!(calls.receive(at(0)), "visor ya esperando al abrir Aikest");
++        assert!(!calls.receive(at(1)));
++
++        calls.attended(at(100)); // SteamVR abierto hasta aquí
++        for second in 101..200 {
++            assert!(!calls.receive(at(second)), "se acaba de cerrar SteamVR");
++        }
++        assert!(calls.receive(at(215)), "el visor calló y vuelve");
++    }
++
++    #[test]
++    fn only_compatible_headsets() {
++        let mut packet = [0; HANDSHAKE_PACKET_SIZE_BYTES];
++        packet[..ALVR_NAME.len()].copy_from_slice(ALVR_NAME.as_bytes());
++        packet[16..24].copy_from_slice(&alvr_common::protocol_id_u64().to_le_bytes());
++        packet[24..40].copy_from_slice(b"1234.client.alvr");
++        assert_eq!(caller(&packet), Some("1234.client.alvr"));
++        assert_eq!(caller(&packet[..40]), None);
++        packet[16] ^= 1;
++        assert_eq!(caller(&packet), None);
++    }
++}
 diff --git a/alvr/dashboard/src/main.rs b/alvr/dashboard/src/main.rs
-index 26bce19..711769f 100644
+index 26bce19..87d0b93 100644
 --- a/alvr/dashboard/src/main.rs
 +++ b/alvr/dashboard/src/main.rs
-@@ -2,6 +2,7 @@
+@@ -2,12 +2,17 @@
  #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
  
  mod dashboard;
 +mod es;
  
++#[cfg(not(target_arch = "wasm32"))]
++mod companions;
  #[cfg(not(target_arch = "wasm32"))]
  mod data_sources;
-@@ -24,6 +25,9 @@ fn get_filesystem_layout() -> afs::Layout {
+ #[cfg(target_arch = "wasm32")]
+ mod data_sources_wasm;
+ #[cfg(not(target_arch = "wasm32"))]
++mod headset_calls;
++#[cfg(not(target_arch = "wasm32"))]
+ mod logging_backend;
+ #[cfg(not(target_arch = "wasm32"))]
+ mod steamvr_launcher;
+@@ -24,6 +29,9 @@ fn get_filesystem_layout() -> afs::Layout {
      afs::filesystem_layout_from_dashboard_exe(&std::env::current_exe().unwrap()).unwrap()
  }
  
 +/// Versión propia; la de ALVR decide la compatibilidad con el visor
-+pub const AIKEST_VERSION: &str = "0.2.2";
++pub use alvr_common::AIKEST_VERSION;
 +
  #[cfg(not(target_arch = "wasm32"))]
  fn main() {
      use alvr_common::ALVR_VERSION;
-@@ -72,11 +76,11 @@ fn main() {
+@@ -36,6 +44,11 @@ fn main() {
+     use std::{env, ffi::OsStr, fs};
+     use std::{io::Cursor, sync::mpsc};
+ 
++    if env::args().any(|arg| arg == "--desinstalar") {
++        companions::uninstall();
++        return;
++    }
++
+     // Kill any other dashboard instance
+     let self_path = std::env::current_exe().unwrap();
+     for proc in sysinfo::System::new_all().processes_by_name(OsStr::new(&afs::dashboard_fname())) {
+@@ -57,8 +70,10 @@ fn main() {
+         .steamvr_launcher
+         .open_close_steamvr_with_dashboard
+     {
+-        steamvr_launcher::LAUNCHER.lock().launch_steamvr()
++        steamvr_launcher::launch_in_background();
+     }
++    headset_calls::listen_in_background();
++    companions::start();
+ 
+     let ico = IconDir::read(Cursor::new(include_bytes!("../resources/dashboard.ico"))).unwrap();
+     let image = ico.entries().first().unwrap().decode().unwrap();
+@@ -72,11 +87,11 @@ fn main() {
      }
  
      eframe::run_native(
@@ -6999,6 +7759,143 @@ index 26bce19..711769f 100644
                  .with_icon(IconData {
                      rgba: image.rgba_data().to_owned(),
                      width: image.width(),
+diff --git a/alvr/dashboard/src/steamvr_launcher/mod.rs b/alvr/dashboard/src/steamvr_launcher/mod.rs
+index f142852..3fb2eca 100644
+--- a/alvr/dashboard/src/steamvr_launcher/mod.rs
++++ b/alvr/dashboard/src/steamvr_launcher/mod.rs
+@@ -17,14 +17,14 @@ use alvr_filesystem as afs;
+ use serde_json::{self, json};
+ use std::{
+     ffi::OsStr,
+-    fs,
+-    marker::PhantomData,
+-    thread,
++    fs, thread,
+     time::{Duration, Instant},
+ };
+ use sysinfo::{ProcessesToUpdate, System};
+ 
+ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
++/// SteamVR tarda en aparecer: mientras tanto no se vuelve a abrir
++const LAUNCH_TIME: Duration = Duration::from_secs(10);
+ const DRIVER_KEY: &str = "driver_alvr_server";
+ const BLOCKED_KEY: &str = "blocked_by_safe_mode";
+ 
+@@ -109,11 +109,18 @@ fn unblock_alvr_driver_within_vrsettings(text: &str) -> Result<String> {
+ }
+ 
+ pub struct Launcher {
+-    _phantom: PhantomData<()>,
++    last_launch: Option<Instant>,
+ }
+ 
+ impl Launcher {
+-    pub fn launch_steamvr(&self) {
++    pub fn launch_steamvr(&mut self) {
++        if self
++            .last_launch
++            .is_some_and(|time| time.elapsed() < LAUNCH_TIME)
++        {
++            return;
++        }
++
+         // The ADB server might be left running because of a unclean termination of SteamVR
+         // Note that this will also kill a system wide ADB server not started by ALVR
+         let wired_enabled = data_sources::get_read_only_local_session()
+@@ -164,6 +171,8 @@ impl Launcher {
+ 
+             #[cfg(target_os = "linux")]
+             linux_steamvr::start_steamvr();
++
++            self.last_launch = Some(Instant::now());
+         }
+     }
+ 
+@@ -177,15 +186,22 @@ impl Launcher {
+         maybe_kill_steamvr();
+     }
+ 
+-    pub fn restart_steamvr(&self) {
++    pub fn restart_steamvr(&mut self) {
+         self.ensure_steamvr_shutdown();
++        self.last_launch = None;
+         self.launch_steamvr();
+     }
+ }
+ 
++/// Puede tardar si Steam aún está cerrando el SteamVR anterior: nunca desde la ventana
++pub fn launch_in_background() {
++    thread::spawn(|| {
++        if let Some(mut launcher) = LAUNCHER.try_lock() {
++            launcher.launch_steamvr();
++        }
++    });
++}
++
+ // Singleton with exclusive access
+-pub static LAUNCHER: Lazy<Mutex<Launcher>> = Lazy::new(|| {
+-    Mutex::new(Launcher {
+-        _phantom: PhantomData,
+-    })
+-});
++pub static LAUNCHER: Lazy<Mutex<Launcher>> =
++    Lazy::new(|| Mutex::new(Launcher { last_launch: None }));
+diff --git a/alvr/dashboard/src/steamvr_launcher/windows_steamvr.rs b/alvr/dashboard/src/steamvr_launcher/windows_steamvr.rs
+index f95b546..27adf1b 100644
+--- a/alvr/dashboard/src/steamvr_launcher/windows_steamvr.rs
++++ b/alvr/dashboard/src/steamvr_launcher/windows_steamvr.rs
+@@ -1,9 +1,51 @@
+ use std::os::windows::process::CommandExt;
+ use std::process::Command;
++use std::thread;
++use std::time::{Duration, Instant};
+ 
+ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+ 
++/// Lo que tarda Steam en dar SteamVR por cerrado. Se han medido hasta 22 s
++const STEAM_TIMEOUT: Duration = Duration::from_secs(30);
++
++/// Steam lo da por abierto hasta que se cierran también los programas que arrancaron con él
++fn steam_thinks_running() -> bool {
++    // Si Steam se cerró de golpe, el dato se queda como estaba
++    let steam_running = sysinfo::System::new_all()
++        .processes_by_name(std::ffi::OsStr::new("steam.exe"))
++        .next()
++        .is_some();
++
++    steam_running
++        && Command::new("reg")
++            .args([
++                "query",
++                r"HKCU\Software\Valve\Steam\Apps\250820",
++                "/v",
++                "Running",
++            ])
++            .creation_flags(CREATE_NO_WINDOW)
++            .output()
++            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("0x1"))
++}
++
+ pub fn start_steamvr() {
++    // Pedírselo antes a Steam solo da el aviso «ya se está ejecutando»
++    let start = Instant::now();
++    while steam_thinks_running() {
++        if start.elapsed() > STEAM_TIMEOUT {
++            // Algún programa no se cierra: se abre sin pasar por Steam
++            if let Ok(root) = alvr_server_io::steamvr_root_dir() {
++                let exe = root.join("bin").join("win64").join("vrstartup.exe");
++                if Command::new(exe).spawn().is_ok() {
++                    return;
++                }
++            }
++            break;
++        }
++        thread::sleep(Duration::from_millis(500));
++    }
++
+     Command::new("cmd")
+         .args(["/C", "start", "steam://rungameid/250820"])
+         .creation_flags(CREATE_NO_WINDOW)
 diff --git a/alvr/filesystem/src/lib.rs b/alvr/filesystem/src/lib.rs
 index d647aa9..5477064 100644
 --- a/alvr/filesystem/src/lib.rs
@@ -8414,7 +9311,7 @@ literal 0
 HcmV?d00001
 
 diff --git a/alvr/graphics/src/lobby.rs b/alvr/graphics/src/lobby.rs
-index e311d00..17ef74b 100644
+index e311d00..ffd3f50 100644
 --- a/alvr/graphics/src/lobby.rs
 +++ b/alvr/graphics/src/lobby.rs
 @@ -1,11 +1,11 @@
@@ -9065,7 +9962,7 @@ index e311d00..17ef74b 100644
 +            mapped_at_creation: false,
 +        });
 +
-+        let footer = "\n\n1234.client.local.  ·  192.168.1.50\nBasado en ALVR 20.14.1";
++        let footer = "\n\n1234.client.local.  ·  203.0.113.150\nBasado en ALVR 20.14.1";
 +        let long_error = "No se ha podido conectar\nMira la app Aikest del PC.\n".to_owned()
 +            + &"error largo de la red en alvr/client_core/src/connection.rs:123 ".repeat(9);
 +        let fov = Fov {
@@ -9375,10 +10272,33 @@ index 2fcfde8..07fb66b 100644
 +    }
 +}
 diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
-index 3144dfe..d4b0078 100644
+index 3144dfe..920acb7 100644
 --- a/alvr/server_core/src/connection.rs
 +++ b/alvr/server_core/src/connection.rs
-@@ -507,6 +507,41 @@ fn try_connect(
+@@ -246,11 +246,17 @@ pub fn contruct_openvr_config(session: &SessionConfig) -> OpenvrConfig {
+ pub fn handshake_loop(ctx: Arc<ConnectionContext>, lifecycle_state: Arc<RwLock<LifecycleState>>) {
+     dbg_connection!("handshake_loop: Begin");
+ 
+-    let mut welcome_socket = match WelcomeSocket::new() {
+-        Ok(socket) => socket,
+-        Err(e) => {
+-            error!("Failed to create discovery socket: {e:?}");
+-            return;
++    // Aikest escucha en este puerto hasta que ve SteamVR abierto: puede tardar un momento en soltarlo
++    let mut welcome_socket = loop {
++        match WelcomeSocket::new() {
++            Ok(socket) => break socket,
++            Err(e) => {
++                error!("Failed to create discovery socket: {e:?}");
++                if *lifecycle_state.read() == LifecycleState::ShuttingDown {
++                    return;
++                }
++                thread::sleep(RETRY_CONNECT_MIN_INTERVAL);
++            }
+         }
+     };
+ 
+@@ -507,6 +513,41 @@ fn try_connect(
      Ok(())
  }
  
@@ -9420,7 +10340,7 @@ index 3144dfe..d4b0078 100644
  fn connection_pipeline(
      ctx: Arc<ConnectionContext>,
      lifecycle_state: Arc<RwLock<LifecycleState>>,
-@@ -582,27 +617,6 @@ fn connection_pipeline(
+@@ -582,27 +623,6 @@ fn connection_pipeline(
  
      let initial_settings = session_manager_lock.settings().clone();
  
@@ -9448,7 +10368,7 @@ index 3144dfe..d4b0078 100644
      let stream_view_resolution = get_view_res(
          initial_settings.video.transcoding_view_resolution.clone(),
          streaming_caps.default_view_resolution,
-@@ -616,18 +630,10 @@ fn connection_pipeline(
+@@ -616,18 +636,10 @@ fn connection_pipeline(
          streaming_caps.default_view_resolution,
      );
  
@@ -9471,7 +10391,7 @@ index 3144dfe..d4b0078 100644
  
      if !streaming_caps
          .supported_refresh_rates
-@@ -636,6 +642,15 @@ fn connection_pipeline(
+@@ -636,6 +648,15 @@ fn connection_pipeline(
          warn!("Chosen refresh rate not supported. Using {fps}Hz");
      }
  
@@ -9487,7 +10407,7 @@ index 3144dfe..d4b0078 100644
      let enable_foveated_encoding =
          if let Switch::Enabled(config) = &initial_settings.video.foveated_encoding {
              let enable = streaming_caps.supports_foveated_encoding || config.force_enable;
-@@ -1196,6 +1211,10 @@ fn connection_pipeline(
+@@ -1196,6 +1217,10 @@ fn connection_pipeline(
                          }
                      }
                      ClientControlPacket::RequestIdr => {
@@ -9498,7 +10418,7 @@ index 3144dfe..d4b0078 100644
                          if let Some(config) = ctx.decoder_config.lock().clone() {
                              control_sender
                                  .lock()
-@@ -1478,3 +1497,36 @@ fn connection_pipeline(
+@@ -1478,3 +1503,36 @@ fn connection_pipeline(
  
      Ok(())
  }
@@ -9535,6 +10455,39 @@ index 3144dfe..d4b0078 100644
 +        }
 +    }
 +}
+diff --git a/alvr/server_core/src/lib.rs b/alvr/server_core/src/lib.rs
+index a102320..f5f1e89 100644
+--- a/alvr/server_core/src/lib.rs
++++ b/alvr/server_core/src/lib.rs
+@@ -31,7 +31,7 @@ use alvr_packets::{
+     VideoPacketHeader,
+ };
+ use alvr_server_io::ServerSessionManager;
+-use alvr_session::{CodecType, OpenvrProperty, Settings};
++use alvr_session::{CodecType, HeadsetConfig, OpenvrProperty, Settings};
+ use alvr_sockets::StreamSender;
+ use bitrate::{BitrateManager, DynamicEncoderParams};
+ use statistics::StatisticsManager;
+@@ -161,6 +161,19 @@ pub fn settings() -> Settings {
+     SESSION_MANAGER.read().settings().clone()
+ }
+ 
++// Copiar todos los ajustes en cada movimiento del visor sale caro
++pub fn headset_settings() -> HeadsetConfig {
++    SESSION_MANAGER.read().settings().headset.clone()
++}
++
++pub fn enforce_server_frame_pacing() -> bool {
++    SESSION_MANAGER
++        .read()
++        .settings()
++        .video
++        .enforce_server_frame_pacing
++}
++
+ pub fn registered_button_set() -> HashSet<u64> {
+     let session_manager = SESSION_MANAGER.read();
+     if let Switch::Enabled(input_mapping) = &session_manager.settings().headset.controllers {
 diff --git a/alvr/server_core/src/statistics.rs b/alvr/server_core/src/statistics.rs
 index b67bfaf..0e46f1a 100644
 --- a/alvr/server_core/src/statistics.rs
@@ -9552,6 +10505,128 @@ index b67bfaf..0e46f1a 100644
  
                  alvr_events::send_event(EventType::StatisticsSummary(StatisticsSummary {
                      video_packets_total: self.video_packets_total,
+diff --git a/alvr/server_core/src/web_server.rs b/alvr/server_core/src/web_server.rs
+index 80434bb..dc17f3a 100644
+--- a/alvr/server_core/src/web_server.rs
++++ b/alvr/server_core/src/web_server.rs
+@@ -89,6 +89,12 @@ fn websocket<T: Clone + Send + 'static>(
+     }
+ }
+ 
++/// Una web ajena puede hacer que su dirección apunte a este PC, pero no puede cambiar el nombre que pide
++fn is_local_host(host: &str) -> bool {
++    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
++    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
++}
++
+ async fn http_api(
+     connection_context: &ConnectionContext,
+     request: Request<Body>,
+@@ -100,6 +106,15 @@ async fn http_api(
+         .connection
+         .allow_untrusted_http;
+ 
++    let host = request
++        .headers()
++        .get(header::HOST)
++        .and_then(|host| host.to_str().ok())
++        .unwrap_or_default();
++    if !allow_untrusted_http && !is_local_host(host) {
++        return reply(StatusCode::FORBIDDEN);
++    }
++
+     const X_ALVR: &str = "X-ALVR";
+ 
+     // A browser is asking for CORS info
+@@ -393,10 +408,30 @@ pub async fn web_server(connection_context: Arc<ConnectionContext>) -> Result<()
+         }
+     });
+ 
+-    Ok(hyper::Server::bind(&SocketAddr::new(
+-        "0.0.0.0".parse().unwrap(),
+-        web_server_port,
+-    ))
+-    .serve(service)
+-    .await?)
++    // Solo este PC: cualquiera de la red podría cerrar SteamVR o dar por bueno un visor
++    Ok(
++        hyper::Server::bind(&SocketAddr::from(([127, 0, 0, 1], web_server_port)))
++            .serve(service)
++            .await?,
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_this_pc() {
++        for host in ["127.0.0.1:8082", "localhost:8082", "LOCALHOST", "127.0.0.1"] {
++            assert!(is_local_host(host), "{host}");
++        }
++        for host in [
++            "",
++            "evil.example:8082",
++            "127.0.0.1.evil.example",
++            "203.0.113.5:8082",
++        ] {
++            assert!(!is_local_host(host), "{host}");
++        }
++    }
+ }
+diff --git a/alvr/server_io/Cargo.toml b/alvr/server_io/Cargo.toml
+index 3ba728c..0c562b4 100644
+--- a/alvr/server_io/Cargo.toml
++++ b/alvr/server_io/Cargo.toml
+@@ -10,6 +10,7 @@ license.workspace = true
+ alvr_common.workspace = true
+ alvr_events.workspace = true
+ alvr_filesystem.workspace = true
++alvr_sockets.workspace = true
+ alvr_packets.workspace = true
+ alvr_session.workspace = true
+ 
+diff --git a/alvr/server_io/src/firewall.rs b/alvr/server_io/src/firewall.rs
+index e70f7d7..822c6ea 100644
+--- a/alvr/server_io/src/firewall.rs
++++ b/alvr/server_io/src/firewall.rs
+@@ -8,9 +8,9 @@ use std::{
+ 
+ fn netsh_add_rule_command_string(rule_name: &str, program_path: &Path) -> String {
+     format!(
+-        "netsh advfirewall firewall add rule name=\"{}\" dir=in program=\"{}\" action=allow",
++        "netsh advfirewall firewall add rule name=\"{}\" dir=in program=\"{}\" action=allow remoteip=localsubnet",
+         rule_name,
+-        program_path.to_string_lossy()
++        program_path.to_string_lossy().replace('%', "%%")
+     )
+ }
+ 
+@@ -48,7 +48,9 @@ pub fn firewall_rules(
+         let script_path = env::temp_dir().join("alvr_firewall_rules.bat");
+         let firewall_rules_script_content = if matches!(action, FirewallRulesAction::Add) {
+             format!(
+-                "{}\n{}",
++                // Con otros saltos de línea, cmd se come letras tras cambiar la codificación
++                "@chcp 65001 >nul\r\n{}\r\n{} || exit /b 1\r\n{} || exit /b 1\r\n{} protocol=UDP localport={}",
++                netsh_delete_rule_command_string("SteamVR ALVR vrserver"), // que no se acumulen
+                 netsh_add_rule_command_string(
+                     "SteamVR ALVR vrserver",
+                     &openvrpaths::steamvr_root_dir()
+@@ -65,6 +67,12 @@ pub fn firewall_rules(
+                         .join("win32")
+                         .join("vrserver.exe")
+                 ),
++                // Para oír al visor y abrir SteamVR
++                netsh_add_rule_command_string(
++                    "SteamVR ALVR vrserver",
++                    &filesystem_layout.dashboard_exe()
++                ),
++                alvr_sockets::CONTROL_PORT
+             )
+         } else {
+             netsh_delete_rule_command_string("SteamVR ALVR vrserver")
 diff --git a/alvr/server_io/src/lib.rs b/alvr/server_io/src/lib.rs
 index 07c03ee..ad73b3b 100644
 --- a/alvr/server_io/src/lib.rs
@@ -9817,11 +10892,282 @@ index 6c95ef0..51bbe59 100644
          if (!err.empty()) {
              Error("Error on parsing session config (%s): %hs\n", g_sessionPath, err.c_str());
              return;
+diff --git a/alvr/server_openvr/cpp/alvr_server/alvr_server.cpp b/alvr/server_openvr/cpp/alvr_server/alvr_server.cpp
+index 3e2bbb0..dc1585d 100644
+--- a/alvr/server_openvr/cpp/alvr_server/alvr_server.cpp
++++ b/alvr/server_openvr/cpp/alvr_server/alvr_server.cpp
+@@ -496,6 +496,10 @@ void SetBattery(unsigned long long deviceID, float gauge_value, bool is_plugged)
+         vr::VRProperties()->SetBoolProperty(
+             device_it->second->prop_container, vr::Prop_DeviceIsCharging_Bool, is_plugged
+         );
++        // Los mandos no la dan hasta que llega el primer dato
++        vr::VRProperties()->SetBoolProperty(
++            device_it->second->prop_container, vr::Prop_DeviceProvidesBatteryStatus_Bool, true
++        );
+     }
+ }
+ 
+diff --git a/alvr/server_openvr/cpp/platform/win32/MedirImagenes.h b/alvr/server_openvr/cpp/platform/win32/MedirImagenes.h
+new file mode 100644
+index 0000000..76b18df
+--- /dev/null
++++ b/alvr/server_openvr/cpp/platform/win32/MedirImagenes.h
+@@ -0,0 +1,175 @@
++#pragma once
++// Medición para la generación de imágenes: ¿se distinguen las imágenes nuevas de las repetidas?
++// Solo trabaja mientras existe el archivo `medir-imagenes` junto al controlador. No guarda imágenes.
++
++#include "alvr_server/Utils.h"
++#include "alvr_server/bindings.h"
++#include "alvr_server/openvr_driver_wrap.h"
++#include "shared/d3drender.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <filesystem>
++#include <vector>
++
++class MedirImagenes {
++public:
++    std::atomic<uint32_t> m_flags { 0 }; // lo último que ha dicho SteamVR en GetFrameTiming
++
++    /** Con el turno de la textura ya concedido y el codificador parado. */
++    void Present(
++        ID3D11Device* device,
++        ID3D11DeviceContext* context,
++        ID3D11Texture2D* texture,
++        const vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t& layer,
++        uint32_t layerCount,
++        uint64_t targetTimestampNs
++    ) {
++        if (m_count++ % 72 == 0) {
++            std::error_code error;
++            auto root = std::filesystem::u8path(g_driverRootDir);
++            auto asked = std::filesystem::last_write_time(root / "medir-imagenes", error);
++            // Si la ventana que mide se cerró de golpe, el aviso se queda: que no mida para siempre
++            bool wanted = !error
++                && std::filesystem::file_time_type::clock::now() - asked < std::chrono::minutes(10);
++            if (wanted && !m_file && !m_done) {
++                m_file = _wfopen((root / "medir-imagenes.csv").c_str(), L"w");
++                m_rows = 0;
++                if (m_file)
++                    fputs(
++                        "t_us,objetivo_ns,textura,profundidad,capas,formato,flags,pose,distinto\n",
++                        m_file
++                    );
++            } else if (!wanted) {
++                Close();
++                m_done = false;
++            }
++        }
++        if (!m_file)
++            return;
++
++        Slot& slot = m_slots[m_next];
++        m_next = (m_next + 1) % SLOTS;
++        Write(context, slot); // la de hace tres imágenes: la gráfica ya la ha copiado
++
++        slot.t = GetTimestampUs();
++        slot.target = targetTimestampNs;
++        slot.layer = layer;
++        slot.layers = layerCount;
++        slot.flags = m_flags;
++        slot.used = true;
++        slot.copied = Copy(device, context, texture, slot);
++    }
++
++    void Close() {
++        if (m_file)
++            fclose(m_file);
++        m_file = nullptr;
++        m_previous.clear();
++        for (auto& slot : m_slots)
++            slot = {};
++    }
++
++    ~MedirImagenes() { Close(); }
++
++private:
++    static const int SLOTS = 3;
++    static const UINT SIZE = 256; // un cuadro en el centro del ojo izquierdo
++    static const uint32_t MAX_ROWS = 72 * 60 * 10;
++
++    struct Slot {
++        ComPtr<ID3D11Texture2D> staging;
++        uint64_t t = 0, target = 0;
++        vr::IVRDriverDirectModeComponent::SubmitLayerPerEye_t layer = {};
++        uint32_t layers = 0, flags = 0;
++        DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
++        bool used = false, copied = false;
++    };
++
++    bool Copy(
++        ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Texture2D* texture, Slot& slot
++    ) {
++        if (!texture)
++            return false;
++        D3D11_TEXTURE2D_DESC desc;
++        texture->GetDesc(&desc);
++        if (desc.SampleDesc.Count != 1 || desc.Width < SIZE || desc.Height < SIZE)
++            return false;
++        float u = (slot.layer.bounds.uMin + slot.layer.bounds.uMax) / 2;
++        float v = (slot.layer.bounds.vMin + slot.layer.bounds.vMax) / 2;
++        UINT x = std::min((UINT)std::max(u * desc.Width - SIZE / 2, 0.f), desc.Width - SIZE);
++        UINT y = std::min((UINT)std::max(v * desc.Height - SIZE / 2, 0.f), desc.Height - SIZE);
++
++        if (!slot.staging || slot.format != desc.Format) {
++            slot.format = desc.Format;
++            desc.Width = desc.Height = SIZE;
++            desc.MipLevels = desc.ArraySize = 1;
++            desc.Usage = D3D11_USAGE_STAGING;
++            desc.BindFlags = desc.MiscFlags = 0;
++            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++            if (FAILED(device->CreateTexture2D(&desc, nullptr, slot.staging.ReleaseAndGetAddressOf()
++                )))
++                return false;
++        }
++        D3D11_BOX box = { x, y, 0, x + SIZE, y + SIZE, 1 };
++        context->CopySubresourceRegion(slot.staging.Get(), 0, 0, 0, 0, texture, 0, &box);
++        return true;
++    }
++
++    void Write(ID3D11DeviceContext* context, Slot& slot) {
++        if (!slot.used)
++            return;
++
++        double difference = -1; // sin dato
++        D3D11_MAPPED_SUBRESOURCE map;
++        if (slot.copied
++            && SUCCEEDED(context->Map(
++                slot.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map
++            ))) {
++            const UINT row = SIZE * 4; // con 8 bytes por punto se mira la mitad izquierda
++            m_current.resize(row * SIZE);
++            for (UINT y = 0; y < SIZE; y++)
++                memcpy(&m_current[y * row], (uint8_t*)map.pData + y * map.RowPitch, row);
++            context->Unmap(slot.staging.Get(), 0);
++            if (m_previous.size() == m_current.size()) {
++                uint64_t sum = 0;
++                for (size_t i = 0; i < m_current.size(); i++)
++                    sum += abs(m_current[i] - m_previous[i]);
++                difference = (double)sum / m_current.size();
++            }
++            m_previous.swap(m_current);
++        } else {
++            m_previous.clear();
++        }
++
++        fprintf(
++            m_file,
++            "%llu,%llu,%llx,%d,%u,%d,%x,",
++            slot.t,
++            slot.target,
++            (unsigned long long)slot.layer.hTexture,
++            slot.layer.hDepthTexture != 0,
++            slot.layers,
++            (int)slot.format,
++            slot.flags
++        );
++        for (auto& row : slot.layer.mHmdPose.m)
++            for (float value : row)
++                fprintf(m_file, "%.6f ", value);
++        fprintf(m_file, ",%.4f\n", difference);
++
++        if (++m_rows >= MAX_ROWS) {
++            Close();
++            m_done = true; // hasta que se borre el archivo que lo pide
++        }
++    }
++
++    FILE* m_file = nullptr;
++    Slot m_slots[SLOTS];
++    int m_next = 0;
++    uint32_t m_count = 0, m_rows = 0;
++    bool m_done = false;
++    std::vector<uint8_t> m_previous, m_current;
++};
+diff --git a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
+index d1a1878..0f4afe3 100644
+--- a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
++++ b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.cpp
+@@ -265,6 +265,11 @@ void OvrDirectModeComponent::PostPresent() {
+     WaitForVSync();
+ }
+ 
++void OvrDirectModeComponent::GetFrameTiming(vr::DriverDirectMode_FrameTiming* pFrameTiming) {
++    if (pFrameTiming)
++        m_medir.m_flags = pFrameTiming->m_nReprojectionFlags;
++}
++
+ void OvrDirectModeComponent::CopyTexture(uint32_t layerCount) {
+ 
+     uint64_t presentationTime = GetTimestampUs();
+@@ -325,6 +330,16 @@ void OvrDirectModeComponent::CopyTexture(uint32_t layerCount) {
+         // blocks on transmit which uses our shared d3d context (which is not thread safe).
+         m_pEncoder->WaitForEncode();
+ 
++        if (layerCount > 0)
++            m_medir.Present(
++                m_pD3DRender->GetDevice(),
++                m_pD3DRender->GetContext(),
++                pTexture[0][0],
++                m_submitLayers[0][0],
++                layerCount,
++                m_targetTimestampNs
++            );
++
+         std::string debugText;
+ 
+         uint64_t submitFrameIndex = m_targetTimestampNs;
+diff --git a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
+index adef897..cef60c5 100644
+--- a/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
++++ b/alvr/server_openvr/cpp/platform/win32/OvrDirectModeComponent.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "CEncoder.h"
++#include "MedirImagenes.h"
+ #include "alvr_server/PoseHistory.h"
+ #include "alvr_server/Utils.h"
+ #include "alvr_server/openvr_driver_wrap.h"
+@@ -48,6 +49,8 @@ public:
+      * successfully acquired the sync texture in Present.*/
+     virtual void PostPresent();
+ 
++    virtual void GetFrameTiming(vr::DriverDirectMode_FrameTiming* pFrameTiming);
++
+     void CopyTexture(uint32_t layerCount);
+ 
+ private:
+@@ -72,4 +75,5 @@ private:
+     uint64_t m_prevTargetTimestampNs;
+ 
+     std::mutex m_presentMutex;
++    MedirImagenes m_medir;
+ };
 diff --git a/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp b/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp
-index edbd29f..2c52f9e 100644
+index edbd29f..584b669 100644
 --- a/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp
 +++ b/alvr/server_openvr/cpp/platform/win32/VideoEncoderAMF.cpp
-@@ -738,6 +738,12 @@ void VideoEncoderAMF::Transmit(
+@@ -313,6 +313,7 @@ amf::AMFComponentPtr VideoEncoderAMF::MakeEncoder(
+         if (m_hasQueryTimeout) {
+             amfEncoder->SetProperty(AMF_VIDEO_ENCODER_QUERY_TIMEOUT, 1000); // 1s timeout
+         }
++        break;
+     }
+     case ALVR_CODEC_HEVC: {
+         amfEncoder->SetProperty(
+@@ -486,6 +487,7 @@ amf::AMFComponentPtr VideoEncoderAMF::MakeEncoder(
+         if (m_hasQueryTimeout) {
+             amfEncoder->SetProperty(AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT, 1000); // 1s timeout
+         }
++        break;
+     }
+     case ALVR_CODEC_AV1: {
+         amfEncoder->SetProperty(
+@@ -738,6 +740,12 @@ void VideoEncoderAMF::Transmit(
              m_amfComponents.back()->SetProperty(
                  AMF_VIDEO_ENCODER_VBV_BUFFER_SIZE, bitRateIn / m_refreshRate * 1.1
              );
@@ -9835,7 +11181,7 @@ index edbd29f..2c52f9e 100644
              m_amfComponents.back()->SetProperty(AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE, bitRateIn);
              m_amfComponents.back()->SetProperty(AMF_VIDEO_ENCODER_HEVC_PEAK_BITRATE, bitRateIn);
 diff --git a/alvr/server_openvr/src/lib.rs b/alvr/server_openvr/src/lib.rs
-index 8d66d79..2fa90d6 100644
+index 8d66d79..e3d4da2 100644
 --- a/alvr/server_openvr/src/lib.rs
 +++ b/alvr/server_openvr/src/lib.rs
 @@ -23,7 +23,7 @@ use alvr_packets::{ButtonValue, Haptics};
@@ -9847,7 +11193,28 @@ index 8d66d79..2fa90d6 100644
      ptr,
      sync::{mpsc, Once},
      thread,
-@@ -414,6 +414,20 @@ pub unsafe extern "C" fn HmdDriverFactory(
+@@ -90,7 +90,7 @@ fn event_loop(events_receiver: mpsc::Receiver<ServerCoreEvent>) {
+                     });
+                 },
+                 ServerCoreEvent::Tracking { sample_timestamp } => {
+-                    let headset_config = &alvr_server_core::settings().headset;
++                    let headset_config = &alvr_server_core::headset_settings();
+ 
+                     let controllers_config = headset_config.controllers.clone().into_option();
+                     let track_body = headset_config.body_tracking.enabled();
+@@ -388,10 +388,7 @@ extern "C" fn wait_for_vsync() {
+         .and_then(|ctx| ctx.duration_until_next_vsync());
+ 
+     if let Some(duration) = sleep_duration {
+-        if alvr_server_core::settings()
+-            .video
+-            .enforce_server_frame_pacing
+-        {
++        if alvr_server_core::enforce_server_frame_pacing() {
+             thread::sleep(duration);
+         } else {
+             thread::yield_now();
+@@ -414,6 +411,20 @@ pub unsafe extern "C" fn HmdDriverFactory(
      interface_name: *const c_char,
      return_code: *mut i32,
  ) -> *mut c_void {
@@ -9869,7 +11236,7 @@ index 8d66d79..2fa90d6 100644
          return ptr::null_mut();
      };
 diff --git a/alvr/session/src/settings.rs b/alvr/session/src/settings.rs
-index 154ddb8..bf92526 100644
+index 154ddb8..4906d63 100644
 --- a/alvr/session/src/settings.rs
 +++ b/alvr/session/src/settings.rs
 @@ -368,7 +368,7 @@ pub struct EncoderLatencyLimiter {
@@ -9890,7 +11257,20 @@ index 154ddb8..bf92526 100644
      ))]
      #[schema(flag = "real-time")]
      #[schema(gui(slider(min = 1, max = 100)), suffix = " frames")]
-@@ -1581,8 +1581,9 @@ pub struct Settings {
+@@ -1513,6 +1513,12 @@ pub struct LoggingConfig {
+ pub struct SteamvrLauncher {
+     #[schema(strings(display_name = "Open and close SteamVR with dashboard"))]
+     pub open_close_steamvr_with_dashboard: bool,
++
++    #[schema(strings(
++        display_name = "Open SteamVR when headset calls",
++        help = "Con Aikest abierto en el PC, basta con abrir Aikest en el visor. Solo para visores de confianza."
++    ))]
++    pub open_steamvr_when_headset_calls: bool,
+ }
+ 
+ #[derive(SettingsSchema, Serialize, Deserialize, Clone)]
+@@ -1581,8 +1587,9 @@ pub struct Settings {
  
  pub fn session_settings_default() -> SettingsDefault {
      let view_resolution = FrameSizeDefault {
@@ -9902,7 +11282,7 @@ index 154ddb8..bf92526 100644
          Absolute: FrameSizeAbsoluteDefault {
              width: 2144,
              height: OptionalDefault {
-@@ -1667,7 +1668,8 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -1667,7 +1674,8 @@ pub fn session_settings_default() -> SettingsDefault {
              adapter_index: 0,
              transcoding_view_resolution: view_resolution.clone(),
              emulated_headset_view_resolution: view_resolution,
@@ -9912,7 +11292,7 @@ index 154ddb8..bf92526 100644
              max_buffering_frames: 2.0,
              buffering_history_weight: 0.90,
              enforce_server_frame_pacing: true,
-@@ -1679,7 +1681,7 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -1679,7 +1687,7 @@ pub fn session_settings_default() -> SettingsDefault {
                          gui_collapsed: true,
                          saturation_multiplier: 0.95,
                          max_throughput_mbps: SwitchDefault {
@@ -9921,7 +11301,7 @@ index 154ddb8..bf92526 100644
                              content: 100,
                          },
                          min_throughput_mbps: SwitchDefault {
-@@ -1700,13 +1702,13 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -1700,13 +1708,13 @@ pub fn session_settings_default() -> SettingsDefault {
                              enabled: true,
                              content: DecoderLatencyLimiterDefault {
                                  gui_collapsed: false,
@@ -9937,7 +11317,7 @@ index 154ddb8..bf92526 100644
                  },
                  adapt_to_framerate: SwitchDefault {
                      enabled: false,
-@@ -1718,7 +1720,7 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -1718,7 +1726,7 @@ pub fn session_settings_default() -> SettingsDefault {
                  image_corruption_fix: false,
              },
              preferred_codec: CodecTypeDefault {
@@ -9946,7 +11326,15 @@ index 154ddb8..bf92526 100644
              },
              encoder_config: EncoderConfigDefault {
                  gui_collapsed: true,
-@@ -2197,7 +2199,8 @@ pub fn session_settings_default() -> SettingsDefault {
+@@ -2177,6 +2185,7 @@ pub fn session_settings_default() -> SettingsDefault {
+             },
+             steamvr_launcher: SteamvrLauncherDefault {
+                 open_close_steamvr_with_dashboard: false,
++                open_steamvr_when_headset_calls: true,
+             },
+             capture: CaptureConfigDefault {
+                 startup_video_recording: false,
+@@ -2197,7 +2206,8 @@ pub fn session_settings_default() -> SettingsDefault {
              velocities_multiplier: 1.0,
              open_setup_wizard: alvr_common::is_stable() || alvr_common::is_nightly(),
              new_version_popup: SwitchDefault {
@@ -9956,3 +11344,76 @@ index 154ddb8..bf92526 100644
                  content: NewVersionPopupConfigDefault {
                      hide_while_version: ALVR_VERSION.to_string(),
                  },
+diff --git a/alvr/system_info/src/android.rs b/alvr/system_info/src/android.rs
+index 782fae0..b416153 100644
+--- a/alvr/system_info/src/android.rs
++++ b/alvr/system_info/src/android.rs
+@@ -256,3 +256,13 @@ pub fn get_battery_status() -> (f32, bool) {
+ 
+     (level as f32 / scale as f32, plugged > 0)
+ }
++
++/// Batería de los mandos izquierdo y derecho. Ninguna API la da: solo este informe del sistema, y hace falta
++/// permitirlo una vez desde el PC con `adb shell pm grant alvr.client.stable android.permission.DUMP`
++pub fn get_controller_batteries() -> [Option<f32>; 2] {
++    std::process::Command::new("/system/bin/dumpsys")
++        .args(["-t", "5", "OVRRemoteService"])
++        .output()
++        .map(|output| crate::parse_controller_batteries(&String::from_utf8_lossy(&output.stdout)))
++        .unwrap_or_default()
++}
+diff --git a/alvr/system_info/src/lib.rs b/alvr/system_info/src/lib.rs
+index 87aa4e4..9038eb4 100644
+--- a/alvr/system_info/src/lib.rs
++++ b/alvr/system_info/src/lib.rs
+@@ -197,3 +197,50 @@ pub enum ClientFlavor {
+     Github,
+     Custom(String),
+ }
++
++/// Líneas como `Paired device: 5227, Type:   Left, …, Battery:  40%, …, ExternalStatus: CONNECTED_ACTIVE`
++#[cfg(any(target_os = "android", test))]
++fn parse_controller_batteries(report: &str) -> [Option<f32>; 2] {
++    let field = |line: &str, name: &str| {
++        let value = line.split_once(name)?.1.split(',').next()?;
++        Some(value.trim().to_owned())
++    };
++    let mut batteries = [None; 2];
++    for line in report.lines().filter(|l| l.contains("Paired device:")) {
++        if field(line, "ExternalStatus:").is_some_and(|s| s == "DISCONNECTED") {
++            continue;
++        }
++        let side = match field(line, "Type:").as_deref() {
++            Some("Left") => 0,
++            Some("Right") => 1,
++            _ => continue,
++        };
++        batteries[side] = field(line, "Battery:")
++            .and_then(|b| b.strip_suffix('%')?.trim().parse::<f32>().ok())
++            .filter(|b| (0.0..=100.0).contains(b))
++            .map(|b| b / 100.0);
++    }
++    batteries
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn controller_batteries() {
++        // Formato de Horizon OS 207 en un Quest 3S
++        let left = "  Paired device: 5227d02c, Type:   Left, Model: RUBYPRQ, Firmware: 206.3.0, Battery:  40%, isAttached: 0, Status: Active, ExternalStatus: CONNECTED_ACTIVE, TrackingStatus: POSITION";
++        let right = "  Paired device: fb563d59, Type:  Right, Model: RUBYPRQ, Firmware: 206.3.0, Battery:  30%, isAttached: 0, Status: Active, ExternalStatus: CONNECTED_INACTIVE, TrackingStatus: NONE";
++        let history = "      16:57:19.729 - from=Active exitingStream=1 battery=30";
++        let all = format!("{right}\n{history}\n{left}\n");
++        assert_eq!(parse_controller_batteries(&all), [Some(0.4), Some(0.3)]);
++
++        let off = all.replace("CONNECTED_ACTIVE", "DISCONNECTED");
++        assert_eq!(parse_controller_batteries(&off), [None, Some(0.3)]);
++        let strange = left.replace("40%", "140%");
++        assert_eq!(parse_controller_batteries(&strange), [None, None]);
++        let denied = "Permission Denial: can't dump OVRRemoteService";
++        assert_eq!(parse_controller_batteries(denied), [None, None]);
++    }
++}

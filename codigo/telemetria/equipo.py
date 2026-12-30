@@ -1,6 +1,8 @@
 """Uso y temperaturas del PC. Solo contadores generales de Windows y del controlador de AMD: no abre VRChat."""
 import ctypes as c, os
 
+from textura import tarjetas
+
 
 class _Memoria(c.Structure):
     _fields_ = [("size", c.c_uint32), ("uso", c.c_uint32)] + [(n, c.c_uint64) for n in (
@@ -28,7 +30,9 @@ class Equipo:
         self.antes, self.suave = self._nucleos(), {}
         self.adl, self.ctx, self.gpu, self.vram_total = None, c.c_void_p(), None, 0
         try:
-            self._abrir_amd()
+            # Con una AMD integrada y otra marca dedicada, sus datos no son los del juego
+            if max(tarjetas(), key=lambda t: t[1], default=(0, 0))[0] == 0x1002:
+                self._abrir_amd()
         except (OSError, AttributeError):  # sin gráfica AMD: esos datos salen como «–»
             self.gpu = None
 
